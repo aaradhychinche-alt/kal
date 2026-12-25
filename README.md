@@ -10,19 +10,22 @@ Some chores do not need thought, they need a phone call. Cancelling a broadband 
 
 Kal takes the request the way you would say it out loud, works out what you actually want, makes the call, and comes back with what was agreed and the reference number to prove it.
 
-## What works today
+## What runs today
 
-This is the scaffold. Nothing dials a phone yet.
+Nothing dials a phone yet. This is the scaffold plus the ears.
 
-- `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
-- `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
 - `kal/goal.py` turns a messy spoken request into an action, a subject, a reason and the months mentioned. Rule based, no API key needed.
-- `kal/cli.py` is the entry point. It prints the parsed goal.
-- `tests/` covers the state model and the goal parser.
+- `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript. This is the one piece that talks to Sarvam, and it is the only piece that needs the key.
+- `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
+- `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
+- `kal/cli.py` is the entry point: text in, parsed goal out, or audio in, transcript then parsed goal out.
+- `tests/` covers the goal parser, the state model and the speech client, including the error paths.
+
+24 tests pass. The speech tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio.
 
 ## Setup
 
-Python 3.9 or newer. No dependencies outside the standard library yet.
+Python 3.9 or newer. No dependencies outside the standard library.
 
 ```bash
 git clone https://github.com/aaradhychinche-alt/kal.git
@@ -31,6 +34,8 @@ python3 -m unittest discover -v
 ```
 
 ## Use
+
+Type a request:
 
 ```bash
 python3 -m kal "cancel my broadband, the router keeps dying, I am not paying for January"
@@ -41,20 +46,35 @@ Action: cancel | About: broadband | Because: router dying | Months: january
 Ready to call: yes
 ```
 
-Add `--json` for the parsed goal as JSON, or `--check-key` to also confirm a Sarvam key is set:
+Or hand it a voice note and let Saaras do the listening:
+
+```bash
+export SARVAM_API_KEY=your-key-here
+python3 -m kal --audio note.m4a
+```
+
+```
+Heard: mera broadband band karna hai, router kharab hai
+Action: cancel | About: broadband | Because: router kharab hai
+Ready to call: yes
+```
+
+Add `--json` for the parsed goal as JSON, or `--check-key` to confirm a key is set without making a call:
 
 ```bash
 python3 -m kal "refund the wrong charge on my electricity bill" --json
-python3 -m kal "cancel my broadband" --check-key
+python3 -m kal --audio note.m4a --check-key
 ```
+
+Without a key, `--audio` stops with a plain message telling you where to get one. Nothing is uploaded and nothing crashes.
 
 ## Configuration
 
 | Variable | Needed for | Notes |
 | --- | --- | --- |
-| `SARVAM_API_KEY` | Every Sarvam call | Create one at https://indus.sarvam.ai |
+| `SARVAM_API_KEY` | `--audio`, and every later Sarvam call | Create one at https://indus.sarvam.ai |
 
-Without it the CLI still parses goals, and says plainly that it cannot speak to Sarvam yet.
+Text-only parsing works without it.
 
 ## Layout
 
@@ -64,17 +84,20 @@ kal/
   cli.py        argument parsing and output
   config.py     environment settings
   goal.py       spoken request -> call goal
+  speech.py     audio -> text through Saaras
   state.py      one call: stages, turns, outcome, reference
 tests/
   test_goal.py
+  test_speech.py
   test_state.py
 ```
 
 ## Next
 
+- Run one real voice note through Saaras and keep the transcript as a fixture.
 - Wire the goal parser to Sarvam 105B for requests the rules miss.
-- Speech to text for the voice note, speech to text for the IVR, TTS for Kal's side of the conversation.
-- Outbound telephony and the IVR navigation loop.
+- Outbound telephony, plus the loop that listens to the IVR, decides which key to press, and gets to a human.
+- TTS for Kal's own side of the argument.
 - A live link that shows one real call end to end.
 
 ## License
