@@ -1,18 +1,20 @@
 """Command line entry point.
 
     python -m kal "cancel my broadband, the router keeps dying, I am not paying for January"
+    python -m kal --audio note.m4a
 
-For now this only reads the request back as a goal and says whether it has
-enough to make a call. Once the Sarvam key exists, this is where the call gets
-placed.
+For now this reads the request back as a goal and says whether it has enough
+to make a call. Once the Sarvam key exists, the audio path runs the voice note
+through Saaras, and the call itself gets placed from here.
 """
 
 import argparse
 import json
 import sys
 
-from .config import ConfigError, has_sarvam_key, sarvam_api_key
+from .config import ConfigError, sarvam_api_key
 from .goal import is_actionable, parse_goal
+from .speech import SpeechError, transcribe
 
 
 def build_parser():
@@ -20,7 +22,8 @@ def build_parser():
         prog="kal",
         description="Kal makes the phone call you have been avoiding.",
     )
-    parser.add_argument("request", help="what you want sorted out, in your own words")
+    parser.add_argument("request", nargs="?", help="what you want sorted out, in your own words")
+    parser.add_argument("--audio", metavar="PATH", help="a voice note to transcribe with Saaras first")
     parser.add_argument("--json", action="store_true", help="print the parsed goal as JSON")
     parser.add_argument(
         "--check-key",
@@ -31,8 +34,27 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
-    goal = parse_goal(args.request)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not args.request and not args.audio:
+        parser.error("give a request in words, or --audio with a file")
+
+    request = args.request or ""
+    if args.audio:
+        try:
+            transcription = transcribe(args.audio)
+        except ConfigError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        except SpeechError as error:
+            print("Could not transcribe that audio: " + str(error), file=sys.stderr)
+            return 2
+        request = transcription.text
+        if not args.json:
+            print("Heard: " + (request or "(nothing)"))
+
+    goal = parse_goal(request)
 
     if args.json:
         print(json.dumps(goal.as_dict(), indent=2))
