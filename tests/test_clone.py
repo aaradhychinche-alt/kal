@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from kal.clone import CloneError, create_voice, speak_as
+from kal.clone import CloneError, create_voice, delete_voice, speak_as
 from kal.config import ConfigError
 
 AUDIO = b"RIFFclonebytes"
@@ -88,24 +88,26 @@ class CreateVoiceTests(unittest.TestCase):
 
 class SpeakAsTests(unittest.TestCase):
     def test_audio_comes_back(self):
-        transport = fake(200, {"audios": [base64.b64encode(AUDIO).decode()]})
+        transport = fake(200, {"audio_b64": base64.b64encode(AUDIO).decode()})
         spoken = speak_as("svc-1", "नमस्ते", "hi-IN", api_key="k", transport=transport)
         self.assertEqual(spoken.audio, AUDIO)
         self.assertEqual(spoken.voice_id, "svc-1")
 
-    def test_request_shape(self):
-        transport = fake(200, {"audios": [base64.b64encode(AUDIO).decode()]})
+    def test_request_shape_is_a_multipart_form(self):
+        transport = fake(200, {"audio_b64": base64.b64encode(AUDIO).decode()})
         speak_as("svc-1", "வணக்கம்", "ta-IN", api_key="test-key", transport=transport)
         call = transport.calls[0]
         self.assertEqual(call["url"], "https://api.sarvam.ai/voices/clone")
-        payload = json.loads(call["body"].decode("utf-8"))
-        self.assertEqual(payload["voice_id"], "svc-1")
-        self.assertEqual(payload["text"], "வணக்கம்")
-        self.assertEqual(payload["language_code"], "ta-IN")
+        self.assertIn("multipart/form-data", call["content_type"])
+        body = call["body"]
+        self.assertIn(b"svc-1", body)
+        self.assertIn(b'name="text"', body)
+        self.assertIn("வணக்கம்".encode("utf-8"), body)
+        self.assertIn(b"ta-IN", body)
 
     def test_no_audio_is_an_error(self):
         with self.assertRaises(CloneError):
-            speak_as("svc-1", "hi", "hi-IN", api_key="k", transport=fake(200, {"audios": []}))
+            speak_as("svc-1", "hi", "hi-IN", api_key="k", transport=fake(200, {"audio_b64": ""}))
 
     def test_no_voice_id_is_refused(self):
         with self.assertRaises(CloneError):
@@ -114,6 +116,27 @@ class SpeakAsTests(unittest.TestCase):
     def test_unknown_language_is_refused(self):
         with self.assertRaises(CloneError):
             speak_as("svc-1", "hi", "fr-FR", api_key="k", transport=fake(200, {}))
+
+
+class DeleteVoiceTests(unittest.TestCase):
+    def test_a_voice_is_deleted_by_id(self):
+        calls = []
+
+        def send(url, headers, timeout):
+            calls.append({"url": url, "headers": headers})
+            return 200, {"status": "success"}
+
+        self.assertTrue(delete_voice("svc-1", api_key="test-key", transport=send))
+        self.assertEqual(calls[0]["url"], "https://api.sarvam.ai/voices/delete/svc-1")
+        self.assertEqual(calls[0]["headers"]["api-subscription-key"], "test-key")
+
+    def test_a_refused_delete_is_reported(self):
+        with self.assertRaises(CloneError):
+            delete_voice("svc-1", api_key="k", transport=lambda url, headers, timeout: (404, {"message": "no such voice"}))
+
+    def test_no_id_is_refused(self):
+        with self.assertRaises(CloneError):
+            delete_voice("", api_key="k", transport=lambda url, headers, timeout: (200, {}))
 
 
 if __name__ == "__main__":
