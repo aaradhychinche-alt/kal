@@ -17,7 +17,7 @@ from .config import sarvam_api_key
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 SARVAM_TTS_MODEL = "bulbul:v3"
 KEY_HEADER = "api-subscription-key"
-DEFAULT_SPEAKER = "anushka"
+DEFAULT_SPEAKER = "priya"
 DEFAULT_LANGUAGE = "hi-IN"
 
 
