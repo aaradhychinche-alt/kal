@@ -6,6 +6,10 @@ both need the same thing, words on a page, so both come through here.
 
 The network call is isolated behind a transport function so the parsing and the
 error handling can be tested without an API key and without uploading audio.
+
+No language is sent, so Saaras detects the language of the audio and returns it as
+a BCP-47 code. That code is what decides the language of the answer and of the
+reminder Kal speaks back, so it is kept on the transcription instead of thrown away.
 """
 
 import json
@@ -33,6 +37,7 @@ class Transcription:
 
     text: str
     language: str = ""
+    language_probability: float = 0.0
     request_id: str = ""
     raw: dict = field(default_factory=dict)
 
@@ -145,6 +150,22 @@ def transcribe(
     return Transcription(
         text=text,
         language=payload.get("language_code") or payload.get("language") or "",
+        language_probability=_probability(payload),
         request_id=payload.get("request_id") or "",
         raw=payload,
     )
+
+
+def _probability(payload):
+    """How sure Saaras was about the language, as a float between 0 and 1.
+
+    Sarvam only sends it when no language was asked for, which is how Kal calls it,
+    but an older response without the field must not break a transcription.
+    """
+    value = payload.get("language_probability")
+    if value is None:
+        return 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
