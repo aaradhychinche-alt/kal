@@ -19,6 +19,7 @@ Nothing dials a phone yet. This is the scaffold plus the ears.
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
 - `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
 - `kal/cli.py` is the entry point: text in, parsed goal out, or audio in, transcript then parsed goal out.
+- `kal/web.py` serves a small page with one button: it plays the sample voice note, sends it to Saaras twice, and shows the goal it understood. `python3 -m kal.web`, then http://127.0.0.1:8000.
 - `tests/` covers the goal parser, the state model and the speech client, including the error paths.
 
 24 tests pass. The speech tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio.
