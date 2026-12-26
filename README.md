@@ -15,14 +15,59 @@ Kal takes the request the way you would say it out loud, works out what you actu
 Nothing dials a phone yet. This is the scaffold plus the ears.
 
 - `kal/goal.py` turns a messy spoken request into an action, a subject, a reason and the months mentioned. Rule based, no API key needed.
-- `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript. This is the one piece that talks to Sarvam, and it is the only piece that needs the key.
+- `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript, with the language Saaras heard and how sure it was.
+- `kal/languages.py` is the one table of which languages Kal can hear, answer in and speak, and where the three models disagree. Nothing else hard-codes a language code.
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
 - `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
 - `kal/cli.py` is the entry point: text in, parsed goal out, or audio in, transcript then parsed goal out.
 - `kal/web.py` serves a small page with one button: it plays the sample voice note, sends it to Saaras twice, and shows the goal it understood. `python3 -m kal.web`, then http://127.0.0.1:8000.
-- `tests/` covers the goal parser, the state model and the speech client, including the error paths.
+- `tests/` covers the goal parser, the state model, the speech client and every language in the table, including the error paths.
 
-24 tests pass. The speech tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio.
+50 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+
+## Languages
+
+A call goes through three Sarvam models, and they do not cover the same languages:
+
+| Model | What it does | Languages |
+| --- | --- | --- |
+| Saaras | hears the voice note | 23: 22 Indian languages and English |
+| Sarvam 105B | decides what to say | 11: ten Indian languages and English |
+| Bulbul | speaks the reminder | 11: the same ten and English |
+
+So ten Indian languages and English work end to end, and the other twelve Indian languages Saaras knows can be heard and read but not answered or spoken. The note's language is detected, not asked for: Saaras returns the code, and that code picks the voice and the language of the answer.
+
+| Language | Code | Voice | Heard | Answered | Spoken |
+| --- | --- | --- | --- | --- | --- |
+| Hindi | `hi-IN` | `priya` | yes | yes | yes |
+| Bengali | `bn-IN` | `roopa` | yes | yes | yes |
+| Tamil | `ta-IN` | `ishita` | yes | yes | yes |
+| Telugu | `te-IN` | `neha` | yes | yes | yes |
+| Kannada | `kn-IN` | `neha` | yes | yes | yes |
+| Malayalam | `ml-IN` | `pooja` | yes | yes | yes |
+| Marathi | `mr-IN` | `ritu` | yes | yes | yes |
+| Gujarati | `gu-IN` | `ritu` | yes | yes | yes |
+| Punjabi | `pa-IN` | `roopa` | yes | yes | yes |
+| Odia | `od-IN` | `ritu` | yes | yes | yes |
+| English | `en-IN` | `ishita` | yes | yes | yes |
+| Assamese | `as-IN` | — | yes | no | no |
+| Urdu | `ur-IN` | — | yes | no | no |
+| Nepali | `ne-IN` | — | yes | no | no |
+| Konkani | `kok-IN` | — | yes | no | no |
+| Kashmiri | `ks-IN` | — | yes | no | no |
+| Sindhi | `sd-IN` | — | yes | no | no |
+| Sanskrit | `sa-IN` | — | yes | no | no |
+| Santali | `sat-IN` | — | yes | no | no |
+| Manipuri | `mni-IN` | — | yes | no | no |
+| Bodo | `brx-IN` | — | yes | no | no |
+| Maithili | `mai-IN` | — | yes | no | no |
+| Dogri | `doi-IN` | — | yes | no | no |
+
+The voice column is the speaker Sarvam recommends for that language on `bulbul:v3`. This table is generated from `kal/languages.py`, which is also what the code asks, so the README cannot drift from what runs.
+
+**What is not supported, and why.** Kal cannot hear or speak languages outside Sarvam's set, such as Spanish, French or Japanese: Saaras does not transcribe them, and there is no voice to speak the reminder in them. The voice models are Indian-language models. The twelve languages in the lower half of the table are the same limit in smaller form: the note can be read, but the reminder cannot be spoken, so Kal answers in Hindi and the call report marks the language as partial instead of claiming it.
+
+Odia is `od-IN` on all three endpoints Kal calls. Sarvam spells it `or-IN` on its realtime speech to text endpoint, so that spelling is accepted and mapped rather than treated as an unknown language.
 
 ## Setup
 
@@ -56,9 +101,13 @@ python3 -m kal --audio note.m4a
 
 ```
 Heard: mera broadband band karna hai, router kharab hai
+Language: Hindi (hi-IN) (97% sure)
+Answering in: Hindi (hi-IN)
 Action: cancel | About: broadband | Because: router kharab hai
 Ready to call: yes
 ```
+
+The language line comes from Saaras, not from a guess: leave the note in Tamil and the answer and the reminder are in Tamil. `--language ta-IN` overrides it, and a language Kal can read but not speak says so instead of quietly answering in Hindi.
 
 Add `--json` for the parsed goal as JSON, or `--check-key` to confirm a key is set without making a call:
 
@@ -85,17 +134,20 @@ kal/
   cli.py        argument parsing and output
   config.py     environment settings
   goal.py       spoken request -> call goal
+  languages.py  which languages work end to end, and which are heard only
   speech.py     audio -> text through Saaras
   state.py      one call: stages, turns, outcome, reference
 tests/
   test_goal.py
+  test_languages.py
   test_speech.py
   test_state.py
+  test_voice.py
 ```
 
 ## Next
 
-- Run one real voice note through Saaras and keep the transcript as a fixture.
+- Run one real voice note through Saaras and keep the transcript as a fixture, one per language.
 - Wire the goal parser to Sarvam 105B for requests the rules miss.
 - Outbound telephony, plus the loop that listens to the IVR, decides which key to press, and gets to a human.
 - TTS for Kal's own side of the argument.
