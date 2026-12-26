@@ -21,9 +21,30 @@ Nothing dials a phone yet. This is the scaffold plus the ears.
 - `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
 - `kal/cli.py` is the entry point: text in, parsed goal out, or audio in, transcript then parsed goal out.
 - `kal/web.py` serves a small page with one button: it plays the sample voice note, sends it to Saaras twice, and shows the goal it understood. `python3 -m kal.web`, then http://127.0.0.1:8000.
-- `tests/` covers the goal parser, the state model, the speech client and every language in the table, including the error paths.
+- `kal/translate.py` translates the reminder when the person asks to hear it in a language other than the one they left the note in.
+- `kal/transliterate.py` moves a typed Roman note into the language's own script before anything reads it.
+- `kal/vision.py` reads a photo or PDF of a handwritten list into one call goal per chore, through Sarvam Vision.
+- `kal/clone.py` is the optional cloned voice for the reminder: create a saved voice from a short clip, speak with it, delete it.
+- `kal/reminder.py` composes the line Kal says back: translated if needed, spoken in the language that was asked for.
+- `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop and voice cloning, including the error paths.
 
-50 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+105 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+
+## Sarvam products
+
+Five products are wired in. Each one is there because a step of the call needs it, not to tick a list.
+
+| Product | Endpoint | What Kal does with it | Live-tested |
+| --- | --- | --- | --- |
+| Saaras | `POST /speech-to-text` | hears the voice note, and detects its language | yes, all eleven languages |
+| Sarvam 105B | `POST /v1/chat/completions` | decides what to say next, in the caller's language | no live call yet |
+| Bulbul | `POST /text-to-speech` | speaks the reminder in the language it was asked for | yes, all eleven languages |
+| Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | yes, Hindi to Tamil and English to Odia |
+| Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | yes, Roman Hindi and Roman Tamil |
+| Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | yes, one photographed list, three chores |
+| Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | yes, created, spoken with, deleted |
+
+Language identification is deliberately absent: Saaras already returns the language it heard, so a second product to say the same thing would be padding.
 
 ## Languages
 
@@ -111,6 +132,31 @@ Ready to call: yes
 
 The language line comes from Saaras, not from a guess: leave the note in Tamil and the answer and the reminder are in Tamil. `--language ta-IN` overrides it, and a language Kal can read but not speak says so instead of quietly answering in Hindi.
 
+Or photograph the list on the back of an envelope and let Sarvam Vision read it:
+
+```bash
+python3 -m kal --photo chores.jpg
+```
+
+```
+Pages read: 1 | chores found: 3
+ - Action: cancel | About: broadband | Because: router keeps dying | When: January
+ - Action: refund | About: electricity bill | Because: charged twice
+ - Action: reschedule | About: gas booking | When: 5 Feb
+```
+
+Ask for the reminder in a language of your choosing, which may be different from the note:
+
+```bash
+python3 -m kal "cancel my broadband, the router keeps dying" --reminder-language ta-IN --reminder-out reminder.wav
+```
+
+```
+Reminder (Tamil (ta-IN)): கால் வைத்து ரத்து செய்ய கூறுவேன்...
+Translated into it, so the words are not the note's own.
+Audio: reminder.wav
+```
+
 Add `--json` for the parsed goal as JSON, or `--check-key` to confirm a key is set without making a call:
 
 ```bash
@@ -134,16 +180,25 @@ Text-only parsing works without it.
 kal/
   __main__.py   python -m kal
   cli.py        argument parsing and output
+  clone.py      optional cloned voice for the reminder
   config.py     environment settings
   goal.py       spoken request -> call goal
   languages.py  which languages work end to end, and which are heard only
+  reminder.py   the line Kal says back, translated if asked
+  translate.py  one line, another language
+  transliterate.py  typed Roman note -> its own script
+  vision.py     a photo of a list -> one goal per chore
   speech.py     audio -> text through Saaras
   state.py      one call: stages, turns, outcome, reference
 tests/
+  test_clone.py
   test_goal.py
   test_languages.py
   test_speech.py
   test_state.py
+  test_translate.py
+  test_transliterate.py
+  test_vision.py
   test_voice.py
 ```
 
