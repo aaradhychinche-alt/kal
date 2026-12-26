@@ -17,7 +17,9 @@ import json
 import sys
 
 from . import languages, transliterate
+from .agents import CallError, place_call
 from .config import ConfigError, sarvam_api_key
+from .decide import DecisionError, decide, sharpen
 from .goal import Goal, is_actionable, parse_goal
 from .reminder import speak_reminder
 from .speech import SpeechError, transcribe
@@ -62,6 +64,21 @@ def build_parser():
         help="write the spoken reminder to this file as WAV",
     )
     parser.add_argument("--json", action="store_true", help="print the parsed goal as JSON")
+    parser.add_argument(
+        "--decide",
+        action="store_true",
+        help="ask Sarvam Prism whether this note needs a call at all, and what it wants done",
+    )
+    parser.add_argument(
+        "--call",
+        action="store_true",
+        help="place the call through Sarvam Voice Agents instead of stopping at the goal",
+    )
+    parser.add_argument(
+        "--to",
+        metavar="NUMBER",
+        help="the number to dial for --call, in E.164 such as +918041234567",
+    )
     parser.add_argument(
         "--check-key",
         action="store_true",
@@ -121,11 +138,25 @@ def main(argv=None):
 
     goal = parse_goal(request)
 
+    decision = None
+    if args.decide:
+        try:
+            decision = decide(request)
+        except (ConfigError, DecisionError) as error:
+            print("Could not ask Prism: " + str(error), file=sys.stderr)
+            return 2
+        goal = sharpen(goal, decision)
+        if not args.json:
+            print("Prism: " + decision.describe())
+
     if args.json:
         print(json.dumps(goal.as_dict(), indent=2))
     else:
         print(goal.describe())
-        print("Ready to call: " + ("yes" if is_actionable(goal) else "no, needs an action and a subject"))
+        if decision is not None and decision.verdict == "no call":
+            print("Ready to call: no, Prism read this note as something other than a request for a call")
+        else:
+            print("Ready to call: " + ("yes" if is_actionable(goal) else "no, needs an action and a subject"))
 
     if args.check_key:
         try:
@@ -135,6 +166,27 @@ def main(argv=None):
             print(str(error), file=sys.stderr)
             return 2
         print("Sarvam key: present")
+
+    if args.call:
+        if not args.to:
+            parser.error("--call needs --to with the number to dial")
+        if decision is not None and decision.verdict == "no call":
+            print(
+                "Not calling: Prism read this note as something other than a request for a call.",
+                file=sys.stderr,
+            )
+            return 1
+        if not is_actionable(goal):
+            print("Not calling: the goal needs an action and a subject first.", file=sys.stderr)
+            return 1
+        try:
+            attempt = place_call(goal, args.to, language=asked or None)
+        except (ConfigError, CallError) as error:
+            sys.stdout.flush()
+            print("Could not place the call:", file=sys.stderr)
+            print(str(error), file=sys.stderr)
+            return 2
+        print("Call placed: attempt " + attempt.attempt_id)
 
     if args.reminder_language or args.reminder_out:
         if not is_actionable(goal):
