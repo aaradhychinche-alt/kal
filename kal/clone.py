@@ -59,7 +59,22 @@ class SpokenAs:
         return path
 
 
+def _delete_transport(url, headers, timeout):
+    """DELETE has no body, so it gets its own small transport."""
+    request = urllib.request.Request(url, method="DELETE")
+    for name, value in headers.items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, _parse(response.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as error:
+        return error.code, _parse(error.read().decode("utf-8", "replace"))
+    except urllib.error.URLError as error:
+        raise CloneError("could not reach Sarvam: %s" % error.reason)
+
+
 def _multipart(fields, file_field, file_path):
+    """Build a multipart body. A form with no file in it passes file_path=None."""
     boundary = "----kal" + uuid.uuid4().hex
     lines = []
     for name, value in fields.items():
@@ -67,6 +82,8 @@ def _multipart(fields, file_field, file_path):
         lines.append('Content-Disposition: form-data; name="%s"' % name)
         lines.append("")
         lines.append(str(value))
+    if file_path is None:
+        return ("\r\n".join(lines) + "\r\n--" + boundary + "--\r\n").encode("utf-8"), "multipart/form-data; boundary=" + boundary
     filename = os.path.basename(file_path)
     content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     with open(file_path, "rb") as handle:
@@ -173,6 +190,27 @@ def create_voice(
     )
 
 
+def delete_voice(voice_id, api_key=None, transport=None, timeout=60):
+    """Remove a saved voice.
+
+    A clone is a recording of a person. It should not be left lying in a workspace
+    after a test or a one-off reminder, so removing one is part of the module.
+    """
+    if not voice_id:
+        raise CloneError("no voice id given")
+
+    key = api_key or sarvam_api_key()
+    send = transport or _delete_transport
+    status, answer = send(
+        SARVAM_CREATE_VOICE_URL.replace("/create", "/delete/" + voice_id),
+        {KEY_HEADER: key},
+        timeout,
+    )
+    if status is None or status >= 400:
+        raise CloneError("Sarvam could not delete the voice, status %s: %s" % (status, _detail(answer)))
+    return True
+
+
 def speak_as(
     voice_id,
     text,
@@ -181,7 +219,11 @@ def speak_as(
     transport=None,
     timeout=60,
 ):
-    """Say one line in a saved voice."""
+    """Say one line in a saved voice.
+
+    The endpoint takes multipart form fields, not JSON, and answers with one
+    base64 string under `audio_b64`. Both are easy to get wrong and both were.
+    """
     if not voice_id:
         raise CloneError("no voice id given")
     if not text or not text.strip():
@@ -192,27 +234,23 @@ def speak_as(
         raise CloneError("unknown language: %s" % language_code)
 
     key = api_key or sarvam_api_key()
-    payload = {
-        "voice_id": voice_id,
-        "text": text,
-        "language_code": language,
-    }
-    body = json.dumps(payload).encode("utf-8")
+    body, content_type = _multipart(
+        {"voice_id": voice_id, "text": text, "language_code": language},
+        "ref_audio",
+        None,
+    )
     send = transport or _urllib_transport
-    status, answer = send(SARVAM_CLONE_URL, {KEY_HEADER: key}, body, "application/json", timeout)
+    status, answer = send(SARVAM_CLONE_URL, {KEY_HEADER: key}, body, content_type, timeout)
 
     if status is None or status >= 400:
         raise CloneError("Sarvam cloned voice failed with status %s: %s" % (status, _detail(answer)))
 
-    chunks = (answer or {}).get("audios") or []
-    if not chunks:
-        single = (answer or {}).get("audio")
-        chunks = [single] if single else []
-    if not chunks:
+    encoded = (answer or {}).get("audio_b64") or (answer or {}).get("audio") or ""
+    if not encoded:
         raise CloneError("Sarvam returned no audio for the cloned voice")
 
     try:
-        audio = b"".join(base64.b64decode(chunk) for chunk in chunks)
+        audio = base64.b64decode(encoded)
     except (binascii.Error, ValueError) as error:
         raise CloneError("Sarvam returned audio that would not decode: %s" % error)
 
