@@ -16,10 +16,14 @@ import argparse
 import json
 import sys
 
-from . import languages
+from . import languages, transliterate
 from .config import ConfigError, sarvam_api_key
 from .goal import is_actionable, parse_goal
+from .reminder import speak_reminder
 from .speech import SpeechError, transcribe
+from .translate import TranslateError
+from .transliterate import TransliterateError
+from .voice import VoiceError
 
 
 def build_parser():
@@ -40,6 +44,16 @@ def build_parser():
         "--language",
         metavar="CODE",
         help="answer and speak in this language instead of the one the note was left in",
+    )
+    parser.add_argument(
+        "--reminder-language",
+        metavar="CODE",
+        help="speak the reminder in this language instead of the note's own",
+    )
+    parser.add_argument(
+        "--reminder-out",
+        metavar="PATH",
+        help="write the spoken reminder to this file as WAV",
     )
     parser.add_argument("--json", action="store_true", help="print the parsed goal as JSON")
     parser.add_argument(
@@ -86,6 +100,16 @@ def main(argv=None):
         else:
             print("Answering in: " + speaking.describe())
 
+    if request and args.language and transliterate.needs_transliteration(request, args.language):
+        try:
+            written = transliterate.to_native(request, args.language)
+        except (ConfigError, TransliterateError) as error:
+            print("Could not read that typed note: " + str(error), file=sys.stderr)
+            return 2
+        if not args.json:
+            print("Typed note in " + languages.describe(written.target_language) + ": " + written.text)
+        request = written.text
+
     goal = parse_goal(request)
 
     if args.json:
@@ -102,6 +126,28 @@ def main(argv=None):
             print(str(error), file=sys.stderr)
             return 2
         print("Sarvam key: present")
+
+    if args.reminder_language or args.reminder_out:
+        if not is_actionable(goal):
+            print("No reminder: the goal is not clear enough to summarise.", file=sys.stderr)
+            return 1
+        try:
+            reminder = speak_reminder(
+                goal.describe(),
+                text_language="en-IN",
+                reminder_language=args.reminder_language or heard or "en-IN",
+            )
+        except (ConfigError, TranslateError, VoiceError) as error:
+            print("Could not speak the reminder: " + str(error), file=sys.stderr)
+            return 2
+        if not args.json:
+            print("Reminder (" + languages.describe(reminder.language) + "): " + reminder.text)
+            if reminder.translated:
+                print("Translated into it, so the words are not the note's own.")
+        if args.reminder_out:
+            reminder.save(args.reminder_out)
+            if not args.json:
+                print("Audio: " + args.reminder_out)
 
     if not is_actionable(goal):
         return 1
