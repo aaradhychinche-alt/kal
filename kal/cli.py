@@ -18,11 +18,12 @@ import sys
 
 from . import languages, transliterate
 from .config import ConfigError, sarvam_api_key
-from .goal import is_actionable, parse_goal
+from .goal import Goal, is_actionable, parse_goal
 from .reminder import speak_reminder
 from .speech import SpeechError, transcribe
 from .translate import TranslateError
 from .transliterate import TransliterateError
+from .vision import VisionError, read_tasks
 from .voice import VoiceError
 
 
@@ -33,6 +34,11 @@ def build_parser():
     )
     parser.add_argument("request", nargs="?", help="what you want sorted out, in your own words")
     parser.add_argument("--audio", metavar="PATH", help="a voice note to transcribe with Saaras first")
+    parser.add_argument(
+        "--photo",
+        metavar="PATH",
+        help="a photo or PDF of a handwritten list, read into chores with Sarvam Vision",
+    )
     parser.add_argument(
         "--mode",
         default="translate",
@@ -68,8 +74,11 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if not args.request and not args.audio:
-        parser.error("give a request in words, or --audio with a file")
+    if not args.request and not args.audio and not args.photo:
+        parser.error("give a request in words, or --audio or --photo with a file")
+
+    if args.photo:
+        return _photo(args)
 
     request = args.request or ""
     heard = ""
@@ -133,7 +142,7 @@ def main(argv=None):
             return 1
         try:
             reminder = speak_reminder(
-                goal.describe(),
+                goal.sentence(),
                 text_language="en-IN",
                 reminder_language=args.reminder_language or heard or "en-IN",
             )
@@ -152,6 +161,47 @@ def main(argv=None):
     if not is_actionable(goal):
         return 1
     return 0
+
+
+def _photo(args):
+    """A page of handwriting in, one call goal per chore out."""
+    try:
+        reading = read_tasks(args.photo)
+    except (ConfigError, VisionError) as error:
+        print("Could not read that page: " + str(error), file=sys.stderr)
+        return 2
+
+    goals = [
+        Goal(action=task.action, subject=task.subject, reason=task.reason,
+             months=[task.when] if task.when else [])
+        for task in reading.tasks
+    ]
+
+    if not args.json:
+        print("Pages read: %d | chores found: %d" % (reading.pages, len(goals)))
+        for task in reading.tasks:
+            print(" - " + task.as_goal_line())
+    else:
+        print(json.dumps({"pages": reading.pages, "tasks": [task.raw for task in reading.tasks]}, indent=2))
+
+    if (args.reminder_language or args.reminder_out) and goals:
+        try:
+            reminder = speak_reminder(
+                goals[0].sentence(),
+                text_language="en-IN",
+                reminder_language=args.reminder_language or "en-IN",
+            )
+        except (ConfigError, TranslateError, VoiceError) as error:
+            print("Could not speak the reminder: " + str(error), file=sys.stderr)
+            return 2
+        if not args.json:
+            print("Reminder (" + languages.describe(reminder.language) + "): " + reminder.text)
+        if args.reminder_out:
+            reminder.save(args.reminder_out)
+            if not args.json:
+                print("Audio: " + args.reminder_out)
+
+    return 0 if goals else 1
 
 
 def _confidence(probability):
