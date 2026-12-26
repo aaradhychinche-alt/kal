@@ -93,15 +93,16 @@ def transcribe(
     api_key=None,
     model=SARVAM_STT_MODEL,
     language_code=None,
-    mode=None,    transport=None,
-    timeout=60,
+    mode=None,
+    transport=None,    timeout=60,
 ):
     """Transcribe one audio file with Saaras.
 
     mode says how Saaras returns the words: "transcribe" for the native
     script, "translit" for Latin Hinglish, "translate" for English.
 
-    Raises ConfigError when no key is configured, SpeechError when Sarvam    answers with an error or the file cannot be read.
+    Raises ConfigError when no key is configured, SpeechError when Sarvam
+    answers with an error or the file cannot be read.
     """
     if not audio_path:
         raise SpeechError("no audio file given")
@@ -114,7 +115,9 @@ def transcribe(
     if language_code:
         fields["language_code"] = language_code
     if mode:
-        fields["mode"] = mode    body, content_type = _multipart(fields, "file", audio_path)
+        fields["mode"] = mode
+
+    body, content_type = _multipart(fields, "file", audio_path)
     headers = {KEY_HEADER: key}
     send = transport or _urllib_transport
 
