@@ -14,6 +14,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import languages
 from .config import ConfigError, sarvam_api_key
 from .goal import is_actionable, parse_goal
 from .speech import SpeechError, transcribe
@@ -183,10 +184,18 @@ def run_once(audio_path):
     hindi = transcribe(audio_path, mode="transcribe")
     english = transcribe(audio_path, mode="translate")
     goal = parse_goal(english.text)
+    speaking, fell_back = languages.answer_language(hindi.language)
     return {
         "hindi": hindi.text,
         "english": english.text,
         "lines": split_lines(hindi.text, english.text),
+        "language": {
+            "heard": hindi.language,
+            "heard_name": languages.describe(hindi.language),
+            "answer": speaking.code,
+            "answer_name": speaking.name,
+            "partial": fell_back,
+        },
         "goal": {
             "action": goal.action,
             "subject": goal.subject,
