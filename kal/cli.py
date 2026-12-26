@@ -6,12 +6,17 @@
 For now this reads the request back as a goal and says whether it has enough
 to make a call. Once the Sarvam key exists, the audio path runs the voice note
 through Saaras, and the call itself gets placed from here.
+
+A voice note can be left in any language Saaras knows. The CLI says which one it
+heard, and which language the answer and the reminder will be spoken in, because
+those are not always the same: Saaras hears more languages than Bulbul can speak.
 """
 
 import argparse
 import json
 import sys
 
+from . import languages
 from .config import ConfigError, sarvam_api_key
 from .goal import is_actionable, parse_goal
 from .speech import SpeechError, transcribe
@@ -31,6 +36,11 @@ def build_parser():
         help="how Saaras returns the words: translate (English, the default), "
         "translit (Latin Hinglish), transcribe (native script)",
     )
+    parser.add_argument(
+        "--language",
+        metavar="CODE",
+        help="answer and speak in this language instead of the one the note was left in",
+    )
     parser.add_argument("--json", action="store_true", help="print the parsed goal as JSON")
     parser.add_argument(
         "--check-key",
@@ -48,6 +58,7 @@ def main(argv=None):
         parser.error("give a request in words, or --audio with a file")
 
     request = args.request or ""
+    heard = ""
     if args.audio:
         try:
             transcription = transcribe(args.audio, mode=args.mode)
@@ -58,8 +69,22 @@ def main(argv=None):
             print("Could not transcribe that audio: " + str(error), file=sys.stderr)
             return 2
         request = transcription.text
+        heard = transcription.language
         if not args.json:
             print("Heard: " + (request or "(nothing)"))
+            if heard:
+                print("Language: " + languages.describe(heard) + _confidence(transcription.language_probability))
+
+    asked = args.language or heard
+    speaking, fell_back = languages.answer_language(asked)
+    if not args.json and asked:
+        if fell_back:
+            print(
+                "Answering in %s: %s can be read, but the voice cannot speak it."
+                % (speaking.describe(), languages.describe(asked))
+            )
+        else:
+            print("Answering in: " + speaking.describe())
 
     goal = parse_goal(request)
 
@@ -81,6 +106,13 @@ def main(argv=None):
     if not is_actionable(goal):
         return 1
     return 0
+
+
+def _confidence(probability):
+    """How sure Saaras was, when it said. Silent when the field was missing."""
+    if not probability:
+        return ""
+    return " ({:.0%} sure)".format(probability)
 
 
 if __name__ == "__main__":
