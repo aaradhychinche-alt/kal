@@ -12,9 +12,12 @@ Kal takes the request the way you would say it out loud, works out what you actu
 
 ## What runs today
 
-Nothing dials a phone yet. This is the scaffold plus the ears.
+A note is heard, judged worth a call, turned into a goal, and the call itself is
+handed to a Sarvam voice agent. The dialling needs a phone number, which is the
+one thing still missing; see [The call itself](#the-call-itself).
 
 - `kal/goal.py` turns a messy spoken request into an action, a subject, a reason and the months mentioned. Rule based, no API key needed.
+- `kal/decide.py` asks Sarvam Prism whether a note needs a call at all and what it wants done, before Kal spends anything on one.
 - `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript, with the language Saaras heard and how sure it was.
 - `kal/languages.py` is the one table of which languages Kal can hear, answer in and speak, and where the three models disagree. Nothing else hard-codes a language code.
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
@@ -26,13 +29,15 @@ Nothing dials a phone yet. This is the scaffold plus the ears.
 - `kal/vision.py` reads a photo or PDF of a handwritten list into one call goal per chore, through Sarvam Vision.
 - `kal/clone.py` is the optional cloned voice for the reminder: create a saved voice from a short clip, speak with it, delete it.
 - `kal/reminder.py` composes the line Kal says back: translated if needed, spoken in the language that was asked for.
-- `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop and voice cloning, including the error paths.
+- `kal/agents.py` places the call through Sarvam Voice Agents and reads back what happened: outcome, transcript, reference number.
+- `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
+- `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision and the Voice Agents call, including the error paths.
 
-105 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+151 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
-Five products are wired in. Each one is there because a step of the call needs it, not to tick a list.
+Seven products are wired in. Each one is there because a step of the call needs it, not to tick a list.
 
 | Product | Endpoint | What Kal does with it | Live-tested |
 | --- | --- | --- | --- |
@@ -42,9 +47,109 @@ Five products are wired in. Each one is there because a step of the call needs i
 | Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | yes, Hindi to Tamil and English to Odia |
 | Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | yes, Roman Hindi and Roman Tamil |
 | Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | yes, one photographed list, three chores |
+| Sarvam Prism | `POST /v2/systemone` | decides whether a note needs a call at all, and what it wants done | yes, six notes, both verdicts |
+| Voice Agents | `POST /outbounds/.../outbounds` | makes the call: IVR, the human, the reference number | no, needs a phone number |
 | Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | yes, created, spoken with, deleted |
 
+Two rows still say no, and they say it on purpose. The 105B model is wired and has
+not been called live yet. Voice Agents is wired to the documented endpoint with the
+goal as the agent's variables, and it cannot dial until there is a phone number
+behind it, so the README counts it as wired and not as done.
+
 Language identification is deliberately absent: Saaras already returns the language it heard, so a second product to say the same thing would be padding.
+
+## Is it worth a call?
+
+The moment Kal dials, money starts moving: speech in, speech out, a model turn for
+every exchange, and the call itself. Before that spend there is one question worth
+asking, and it is a decision rather than a sentence: is this note a request that
+needs a phone call at all, and if so, what does the caller want done?
+
+Sarvam Prism answers it. Kal sends the note as the state and two typed questions,
+`callable` (yes/no) and `intent` (one of the six actions, or nothing), and gets back
+a probability for every option instead of a sentence to parse. It costs four rupees
+per million input tokens and nothing for output: a note is about 200 tokens, so one
+decision is under a tenth of a paisa and a thousand notes cost about 80 paise.
+
+The rules in `goal.py` stay, and stay first: they are free and they are right on the
+phrasings they list. Prism backs them where they are weak and overrules them where
+the note is not a call at all. It is only allowed to fill a gap, never to throw away
+an action the rules did read.
+
+```bash
+python3 -m kal "cancel my broadband, the router keeps dying, I am not paying for January" --decide
+```
+
+```
+Prism: Call for this note: 90% | Wants: cancel (93% sure) | Verdict: call
+Action: cancel | About: broadband | Because: router dying | Months: january
+Ready to call: yes
+```
+
+Real notes, real answers, on 27 December 2026:
+
+| Note | Call? | Wants | Verdict |
+| --- | --- | --- | --- |
+| cancel my broadband, the router keeps dying, I am not paying for January | 90% | cancel 93% | call |
+| my electricity bill has a wrong charge of 400 rupees, get it refunded | 88% | refund 84% | call |
+| broadband ka connection kaata do, router kharab hai | 82% | cancel 96% | call, and the rules had found no action at all |
+| cancel | 65% | cancel 89% | ask: a call to cancel what? |
+| remind me to buy milk tomorrow morning | 4% | nothing | no call |
+| what is the weather in Pune today | 3% | nothing 95% | no call |
+| note down: wifi password is hunter2 | 3% | nothing 95% | no call |
+
+The third verdict is the useful one. Prism's probabilities are calibrated, so Kal
+acts above 80% on both numbers, treats anything under 50% as not a call, and asks
+the person in between rather than spending a call on a guess. The row that says
+"ask" is a note that says "cancel" and nothing else: Prism is fairly sure what the
+person wants and not sure enough that there is anything to call about.
+
+## The call itself
+
+The call is not a hand-rolled telephony client. It is a Sarvam voice agent: an agent
+committed in the Voice Agents workspace holds the instruction for the call, speaks
+the note's language with Bulbul, listens with Saaras, and argues with the IVR and the
+human. `kal/agents.py` hands it one well-formed call and reads back what happened.
+
+```bash
+python3 -m kal "cancel my broadband, the router keeps dying" --decide --call --to +918041234567
+```
+
+What goes over the wire, from `kal/agents.py`:
+
+- `app_config` names the committed agent (`app_id`, `app_version`) and the line it
+  dials from (`connection_id`, `agent_phone_number`)
+- `agent_variables` carries the goal: `goal_action`, `goal_subject`, `goal_reason`,
+  `goal_months`, `goal_sentence`
+- `app_overrides.initial_language_name` starts the agent in the note's language
+- `user_config.user_phone_number` is the number being called
+
+`agent.md` is the instruction for that agent: greeting, guardrails (never invent an
+account number or an amount, never agree to pay, accept "call back later" once and
+ask for a reference), and the two variables it sets at the end, `disposition` and
+`reference_number`. `read_report()` turns Sarvam's webhook into that outcome and
+reference number, and `apply_report()` puts it into the call state.
+
+**What it still needs.** Voice Agents is its own workspace at apps.sarvam.ai with its
+own API key, not the Indus key Kal uses for everything else. Before a call can be
+placed, seven settings have to exist, and Kal names all seven at once rather than
+failing at the first hop:
+
+| Setting | Where the value comes from |
+| --- | --- |
+| `SARVAM_VOICE_API_KEY` | Settings → API Key in the Voice Agents dashboard |
+| `SARVAM_VOICE_ORG_ID` | the org id in the dashboard URL |
+| `SARVAM_VOICE_WORKSPACE_ID` | the workspace id in the same URL |
+| `SARVAM_VOICE_APP_ID` | the agent's id, from the agent's page |
+| `SARVAM_VOICE_APP_VERSION` | the committed version of that agent |
+| `SARVAM_VOICE_CONNECTION_ID` | Deploy → Phone Numbers, the telephony connection |
+| `SARVAM_VOICE_NUMBER` | the number the agent dials from, in E.164 |
+
+The API key and the ids are an account Kal does not have yet. The connection and the
+number are the telephony: either an Exotel, Twilio, Plivo, Smartflo, Pulse, Intalk,
+Vobiz or SIP account, or a number rented from Sarvam, which needs KYC. Until one of
+those exists the honest answer is that Kal can plan the call and cannot place it, and
+that is what the CLI says instead of pretending.
 
 ## Languages
 
@@ -170,18 +275,22 @@ Without a key, `--audio` stops with a plain message telling you where to get one
 
 | Variable | Needed for | Notes |
 | --- | --- | --- |
-| `SARVAM_API_KEY` | `--audio`, and every later Sarvam call | Create one at https://indus.sarvam.ai |
+| `SARVAM_API_KEY` | `--audio`, `--decide`, and every later Sarvam call except the phone call itself | Create one at https://indus.sarvam.ai |
+| `SARVAM_VOICE_*` | `--call` only | Seven settings, all listed under [The call itself](#the-call-itself); Voice Agents has its own key, not the Indus one |
 
-Text-only parsing works without it.
+Text-only parsing works without a key. `--decide` and `--call` say what is missing
+and where to get it.
 
 ## Layout
 
 ```
 kal/
   __main__.py   python -m kal
+  agents.py     the call itself, through Voice Agents
   cli.py        argument parsing and output
   clone.py      optional cloned voice for the reminder
-  config.py     environment settings
+  decide.py     Prism: is this note a call at all, and what does it want?
+  config.py     environment settings, both Sarvam keys
   goal.py       spoken request -> call goal
   languages.py  which languages work end to end, and which are heard only
   reminder.py   the line Kal says back, translated if asked
@@ -190,8 +299,11 @@ kal/
   vision.py     a photo of a list -> one goal per chore
   speech.py     audio -> text through Saaras
   state.py      one call: stages, turns, outcome, reference
+agent.md        the voice agent's instruction, committed in the dashboard
 tests/
+  test_agents.py
   test_clone.py
+  test_decide.py
   test_goal.py
   test_languages.py
   test_speech.py
@@ -204,10 +316,10 @@ tests/
 
 ## Next
 
+- A Voice Agents workspace with a number behind it, so the call in `kal/agents.py` is one env file away from real.
+- One real call to a real call centre, with the webhook landing in `apply_report()` and the reference number coming back.
 - Run one real voice note through Saaras and keep the transcript as a fixture, one per language.
-- Wire the goal parser to Sarvam 105B for requests the rules miss.
-- Outbound telephony, plus the loop that listens to the IVR, decides which key to press, and gets to a human.
-- TTS for Kal's own side of the argument.
+- Wire the dialogue to the 105B model for the calls Voice Agents does not cover.
 - A live link that shows one real call end to end.
 
 ## License
