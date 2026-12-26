@@ -94,7 +94,8 @@ def transcribe(
     model=SARVAM_STT_MODEL,
     language_code=None,
     mode=None,
-    transport=None,    timeout=60,
+    transport=None,
+    timeout=60,
 ):
     """Transcribe one audio file with Saaras.
 
