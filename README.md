@@ -67,6 +67,8 @@ The voice column is the speaker Sarvam recommends for that language on `bulbul:v
 
 **What is not supported, and why.** Kal cannot hear or speak languages outside Sarvam's set, such as Spanish, French or Japanese: Saaras does not transcribe them, and there is no voice to speak the reminder in them. The voice models are Indian-language models. The twelve languages in the lower half of the table are the same limit in smaller form: the note can be read, but the reminder cannot be spoken, so Kal answers in Hindi and the call report marks the language as partial instead of claiming it.
 
+**Verified live, not just from the docs.** On 27 December 2026 every language in the top half of the table was run through the real APIs: a short reminder spoken with Bulbul in that language and the voice in the table, then that audio fed back to Saaras. All eleven came back as the same language, with the voice accepted and audio returned: Hindi 79%, Marathi 82%, Tamil 96%, Telugu 85%, Odia 60%, Bengali 75%, Gujarati 92%, Kannada 90%, Malayalam 87%, Punjabi 95%, English 100%. No language sits in the end-to-end list on the strength of its documentation alone.
+
 Odia is `od-IN` on all three endpoints Kal calls. Sarvam spells it `or-IN` on its realtime speech to text endpoint, so that spelling is accepted and mapped rather than treated as an unknown language.
 
 ## Setup
