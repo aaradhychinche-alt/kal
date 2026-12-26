@@ -53,6 +53,24 @@ class Goal:
             "raw": self.raw,
         }
 
+    def sentence(self):
+        """The goal as something a person would say out loud.
+
+        This is the line the reminder is spoken from, so it has to survive
+        translation: no labels, no pipes, just a sentence.
+        """
+        if self.action and self.subject:
+            line = "Kal will call to %s the %s." % (self.action, self.subject)
+        elif self.subject:
+            line = "Kal will call about the %s." % self.subject
+        else:
+            line = "Kal could not tell what the call is for yet."
+        if self.reason:
+            line += " The reason given: %s." % self.reason
+        if self.months:
+            line += " The months mentioned: %s." % ", ".join(self.months)
+        return line
+
     def describe(self):
         """One line a person can read back and correct."""
         parts = ["Action: " + (self.action or "unclear")]
