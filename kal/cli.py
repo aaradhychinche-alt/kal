@@ -24,6 +24,13 @@ def build_parser():
     )
     parser.add_argument("request", nargs="?", help="what you want sorted out, in your own words")
     parser.add_argument("--audio", metavar="PATH", help="a voice note to transcribe with Saaras first")
+    parser.add_argument(
+        "--mode",
+        default="translate",
+        choices=["translate", "translit", "transcribe", "codemix", "verbatim"],
+        help="how Saaras returns the words: translate (English, the default), "
+        "translit (Latin Hinglish), transcribe (native script)",
+    )
     parser.add_argument("--json", action="store_true", help="print the parsed goal as JSON")
     parser.add_argument(
         "--check-key",
@@ -43,7 +50,7 @@ def main(argv=None):
     request = args.request or ""
     if args.audio:
         try:
-            transcription = transcribe(args.audio)
+            transcription = transcribe(args.audio, mode=args.mode)
         except ConfigError as error:
             print(str(error), file=sys.stderr)
             return 2
