@@ -3,6 +3,11 @@
 The other side of a phone call hears a voice, not text, so every line Kal
 decides to say has to be spoken. Bulbul returns base64 audio in the response,
 which this module decodes into bytes ready to be played down the line.
+
+Bulbul covers ten Indian languages and English, and a different voice is recommended
+for each of them, so the language of the line picks the voice. A language Bulbul
+cannot speak is refused here rather than sent and failed: the call report says the
+note was read but the reminder had to be spoken in Hindi.
 """
 
 import base64
@@ -12,13 +17,14 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from . import languages
 from .config import sarvam_api_key
 
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 SARVAM_TTS_MODEL = "bulbul:v3"
 KEY_HEADER = "api-subscription-key"
-DEFAULT_SPEAKER = "priya"
-DEFAULT_LANGUAGE = "hi-IN"
+DEFAULT_LANGUAGE = languages.FALLBACK_CODE
+DEFAULT_SPEAKER = languages.speaker_for(DEFAULT_LANGUAGE)
 
 
 class VoiceError(RuntimeError):
@@ -75,17 +81,26 @@ def speak(
     text,
     api_key=None,
     language_code=DEFAULT_LANGUAGE,
-    speaker=DEFAULT_SPEAKER,
+    speaker=None,
     model=SARVAM_TTS_MODEL,
     transport=None,
     timeout=60,
 ):
-    """Turn one line into audio with Bulbul."""
+    """Turn one line into audio with Bulbul, in the language it is written in."""
     if not text or not text.strip():
         raise VoiceError("nothing to say: the text is empty")
 
+    code = languages.normalise(language_code or DEFAULT_LANGUAGE)
+    if not languages.speakable(code):
+        raise VoiceError(
+            "%s cannot be spoken: Bulbul covers ten Indian languages and English. "
+            "Kal can still read a note in it, but the reminder has to be spoken in "
+            "%s." % (languages.describe(language_code), languages.describe(DEFAULT_LANGUAGE))
+        )
+    speaker = speaker or languages.speaker_for(code)
+
     key = api_key or sarvam_api_key()
-    body = json.dumps(build_payload(text, language_code, speaker, model)).encode("utf-8")
+    body = json.dumps(build_payload(text, code, speaker, model)).encode("utf-8")
     send = transport or _urllib_transport
 
     status, answer = send(
