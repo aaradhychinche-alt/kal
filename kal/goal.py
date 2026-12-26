@@ -30,7 +30,8 @@ STOPWORDS = {
 MONTHS = [
     "january", "february", "march", "april", "may", "june", "july",
     "august", "september", "october", "november", "december",
-]SEPARATORS = [" because ", ",", ";", " but ", " and ", ".", "?", "!"]
+]
+SEPARATORS = [" because ", ",", ";", " but ", " and ", ".", "?", "!"]
 
 
 @dataclass
