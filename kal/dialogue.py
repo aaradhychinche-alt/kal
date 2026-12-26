@@ -7,6 +7,12 @@ to stop pushing and ask for the reference number.
 Sarvam exposes the 105B model on an OpenAI-shaped chat endpoint, so the request
 is the familiar messages list. The transport is injected so the tests can run
 without a key.
+
+The model is told which language the other side is speaking, because it answers in
+whatever language it is asked in and an Indian-language call should not drift into
+English halfway through. The 105B model covers the same ten Indian languages as
+Bulbul, so a note in a language outside that set is answered in the fallback
+language and the call report says so.
 """
 
 import json
@@ -14,6 +20,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from . import languages
 from .config import sarvam_api_key
 from .state import Speaker
 
@@ -41,6 +48,7 @@ class Reply:
     """What Kal should say next."""
 
     text: str
+    language: str = ""
     request_id: str = ""
     raw: dict = field(default_factory=dict)
 
@@ -69,7 +77,7 @@ def _parse(raw):
         return {"raw": raw}
 
 
-def build_messages(goal, state=None):
+def build_messages(goal, state=None, language=None):
     """Turn the goal and the transcript so far into a chat request."""
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
@@ -77,6 +85,16 @@ def build_messages(goal, state=None):
     if state is not None and state.target:
         brief += "\nYou are calling: %s" % state.target
     messages.append({"role": "system", "content": brief})
+
+    if language:
+        speaking, fell_back = languages.answer_language(language)
+        instruction = "The other side speaks %s. Say your next line in %s, written in its own script, not in English and not romanised." % (
+            languages.describe(language),
+            speaking.name,
+        )
+        if fell_back:
+            instruction += " This language cannot be spoken by the voice, so keep the line short and in %s." % speaking.name
+        messages.append({"role": "system", "content": instruction})
 
     if state is not None:
         for turn in state.turns:
@@ -90,13 +108,21 @@ def build_messages(goal, state=None):
     return messages
 
 
-def next_move(goal, state=None, api_key=None, model=SARVAM_CHAT_MODEL, transport=None, timeout=60):
-    """Ask the 105B model what Kal should say next."""
+def next_move(
+    goal,
+    state=None,
+    api_key=None,
+    model=SARVAM_CHAT_MODEL,
+    transport=None,
+    timeout=60,
+    language=None,
+):
+    """Ask the 105B model what Kal should say next, in the caller's language."""
     key = api_key or sarvam_api_key()
 
     payload = {
         "model": model,
-        "messages": build_messages(goal, state),
+        "messages": build_messages(goal, state, language),
         "temperature": 0.3,
         "max_tokens": 120,
     }
@@ -127,8 +153,10 @@ def next_move(goal, state=None, api_key=None, model=SARVAM_CHAT_MODEL, transport
     except (KeyError, IndexError, TypeError):
         raise DialogueError("Sarvam 105B answered without a message: %r" % (answer,))
 
+    speaking, _ = languages.answer_language(language) if language else (None, False)
     return Reply(
         text=(choice or "").strip(),
+        language=speaking.code if speaking else "",
         request_id=answer.get("request_id", ""),
         raw=answer,
     )
