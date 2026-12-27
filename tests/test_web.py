@@ -117,25 +117,39 @@ class ReadNoteTests(unittest.TestCase):
         self.assertEqual(answer["heard"]["language"], "hi-IN")
         self.assertEqual(answer["transcript"]["primary"], HINDI_ROMAN)
         self.assertEqual(answer["transcript"]["primary_label"], "Hinglish")
-        self.assertEqual(answer["transcript"]["native"], HINDI_NATIVE)
-        self.assertEqual(answer["transcript"]["english"], ENGLISH)
+        self.assertEqual(sorted(answer["transcript"]), ["primary", "primary_label"])
 
-    def test_a_hindi_note_is_read_three_ways_and_a_roman_line_comes_first(self):
+    def test_a_hindi_note_is_read_twice_and_a_roman_line_comes_first(self):
+        """The script and the Roman line, and no English copy: the note is shown once."""
         hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"),
                         "translit": (HINDI_ROMAN, "hi-IN"),
                         "translate": (ENGLISH, "en-IN")})
         web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=lambda text: FakeDecision("call"))
-        self.assertEqual(sorted(hear.modes), ["transcribe", "translate", "translit"])
+        self.assertEqual(sorted(hear.modes), ["transcribe", "translit"])
 
-    def test_another_language_keeps_its_own_script_and_is_not_read_a_third_time(self):
+    def test_another_language_keeps_its_own_script_and_is_read_once(self):
         tamil = "என் பிராட்பேண்ட் வேலை செய்யவில்லை"
-        hear = hearing({"transcribe": (tamil, "ta-IN"),
-                        "translate": ("my broadband is not working", "en-IN")})
+        hear = hearing({"transcribe": (tamil, "ta-IN")})
         answer = web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=lambda text: FakeDecision("call"))
         self.assertEqual(answer["transcript"]["primary"], tamil)
-        self.assertEqual(answer["transcript"]["native"], "")
         self.assertIn("Tamil", answer["transcript"]["primary_label"])
-        self.assertNotIn("translit", hear.modes)
+        self.assertEqual(hear.modes, ["transcribe"])
+
+    def test_the_models_read_the_same_one_line_the_page_shows(self):
+        """Prism, the goal parser and the points list all read the line the person sees."""
+        read_text = []
+
+        def judge(text):
+            read_text.append(text)
+            return FakeDecision("call")
+
+        def points(text):
+            read_text.append(text)
+            return web.Reading(subject="broadband connection", reason="not working", points=["one"])
+
+        hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"), "translit": (HINDI_ROMAN, "hi-IN")})
+        web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=judge, reading_fn=points)
+        self.assertEqual(read_text, [HINDI_ROMAN, HINDI_ROMAN])
 
     def test_every_point_the_person_made_is_in_the_answer_and_the_call(self):
         friend = ("mera broadband kaam nahi kar raha. router baar baar band ho jaata hai. "
@@ -253,8 +267,7 @@ class ServerTests(unittest.TestCase):
         answer = {
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "english": CANCEL,
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
                      "points": ["the January bill is wrong"],
@@ -275,8 +288,7 @@ class ServerTests(unittest.TestCase):
         answer = {
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "english": CANCEL,
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
                      "points": ["the January bill is wrong"],
@@ -311,8 +323,7 @@ class ServerTests(unittest.TestCase):
         answer = {
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "english": CANCEL,
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
                      "points": ["the January bill is wrong"],
@@ -333,8 +344,7 @@ class ServerTests(unittest.TestCase):
         answer = {
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "english": CANCEL,
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
                      "points": ["the January bill is wrong"],
