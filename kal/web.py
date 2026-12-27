@@ -299,79 +299,121 @@ PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0b0c">
 <title>Kal</title>
 <style>
-  :root { --ink: #eef2f7; --muted: #94a0af; --accent: #6fe39a; --line: #262e3a;
-          --card: #11151c; --amber: #ffcf70; --red: #ff9b8a; }
+  :root {
+    --bg: #0a0b0c; --ink: #f2f4f7; --body: #cfd5dc; --muted: #79818b;
+    --faint: #565e68; --line: #171a1e; --line-strong: #2b3138;
+    --t-2: 10px; --t-1: 11px; --t0: 13px; --t1: 15px; --t2: 17px; --t3: 19px;
+    --t4: clamp(28px, 5.4vw, 42px);
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0b0e13; color: var(--ink);
-         font: 17px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 520px; margin: 0 auto; padding: 26px 22px 48px; }
-  .mark { font-weight: 700; font-size: 20px; letter-spacing: .01em; }
-  .rule { height: 1px; background: var(--line); margin: 14px 0 28px; }
-  h1 { font-size: 30px; line-height: 1.18; margin: 0 0 10px; letter-spacing: -.01em; }
-  .sub { color: var(--muted); margin: 0 0 24px; }
-  button { width: 100%; border: 0; border-radius: 14px; padding: 18px 20px;
-           font: 600 18px/1 inherit; color: #0a1410; background: var(--accent); cursor: pointer; }
-  button.quiet { background: transparent; color: var(--muted); border: 1px solid var(--line);
-                 font-weight: 500; font-size: 15px; padding: 13px 18px; margin-top: 10px; }
-  button:disabled { opacity: .5; cursor: default; }
-  .status { display: flex; align-items: center; gap: 10px; margin: 22px 0 6px; min-height: 30px;
-            font-size: 17px; font-weight: 600; }
-  .status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
-  .status[data-state="recording"] .dot { background: var(--red); animation: pulse .9s ease-in-out infinite; }
-  .status[data-state="reading"] .dot { background: var(--amber); animation: pulse 1.1s ease-in-out infinite; }
-  .status[data-state="ready"] .dot, .status[data-state="completed"] .dot { background: var(--accent); }
-  .status[data-state="needs-detail"] .dot { background: var(--amber); }
-  .status[data-state="not-a-call"] .dot { background: var(--muted); }
-  .status[data-state="failed"] .dot { background: var(--red); }
-  @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
-  .why { color: var(--muted); font-size: 14px; margin: 0 0 6px; min-height: 20px; }
-  .lines { margin: 6px 0 0; }
-  .line { padding: 12px 0; border-bottom: 1px solid var(--line); }
-  .line .said { font-size: 20px; }
-  .line .en { color: var(--muted); font-size: 15px; margin-top: 6px; }
-  .line .who { color: var(--muted); font-size: 12px; text-transform: lowercase; }
-  .card { margin-top: 22px; background: var(--card); border: 1px solid var(--line);
-          border-radius: 16px; padding: 18px; }
+  body { margin: 0; min-height: 100%; background: #0a0b0c; color: #eceff3;
+         font: 16px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  .top { position: fixed; inset: 0 0 auto 0; padding: 26px 28px; display: flex;
+         align-items: center; justify-content: space-between; pointer-events: none; }
+  .mark { font-size: 11px; letter-spacing: .34em; text-transform: uppercase; color: #7d858f; }
+  main { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
+         justify-content: flex-start; width: 100%; max-width: 640px; margin: 0 auto;
+         padding: 132px 28px 152px; }
+  body:not(.answered) main { justify-content: center; padding-top: 104px; }
+  h1 { margin: 0; font-size: var(--t4); font-weight: 400; letter-spacing: -.02em;
+       line-height: 1.14; color: #f3f5f8; }
+  .sub { margin: 14px 0 0; color: var(--muted); font-size: var(--t1); }
+  body.answered #lede, body.answered #sub { display: none; }
+  #status { display: none; border-top: 1px solid #171a1e; padding-top: 16px; font-size: 11px;
+            letter-spacing: .2em; text-transform: uppercase; color: #8b939e; }
+  #status.on { display: block; }
+  #why { display: block; margin-top: 8px; font-size: 14px; letter-spacing: 0;
+         text-transform: none; color: #6b7280; }
+  #why:empty { display: none; }
+  .line { margin-top: 28px; }
+  .line .who { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
+  .line .said { margin-top: 8px; font-size: var(--t2); line-height: 1.55; color: #a9b1ba; }
+  .card { margin-top: 32px; border-top: 1px solid #171a1e; padding-top: 18px; }
   .card.hidden { display: none; }
-  .label { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
-  .row { display: flex; justify-content: space-between; gap: 18px; padding: 8px 0; font-size: 16px; }
-  .row + .row { border-top: 1px solid var(--line); }
-  .row span:first-child { color: var(--muted); }
-  .row span:last-child { text-align: right; }
-  .points { margin: 6px 0 0; padding-left: 20px; }
-  .points li { padding: 6px 0; font-size: 16px; line-height: 1.4; }
-  .badge { display: inline-block; margin-top: 14px; border-radius: 999px; padding: 8px 15px;
-           font-size: 14px; font-weight: 700; background: var(--accent); color: #0a1410; }
-  .badge.amber { background: var(--amber); }
-  .badge.grey { background: #2a3340; color: var(--muted); }
-  .err { margin-top: 16px; color: var(--red); font-size: 15px; white-space: pre-wrap; }
-  .hint { margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
+  .rows { margin-top: 12px; }
+  .row { display: grid; grid-template-columns: 84px 1fr; gap: 16px; padding: 7px 0; font-size: 15px; }
+  .row span:first-child { color: #6b7280; }
+  .row span:last-child { color: #cfd5dc; }
+  .points { list-style: none; margin: 14px 0 0; padding: 0; }
+  .points li { padding: 13px 0; border-top: 1px solid #131619; font-size: var(--t2); color: var(--body); }
+  .hint { color: #6b7280; font-size: 13px; margin-top: 5px; }
+  .err { margin-top: 22px; color: #c8746a; font-size: 14px; white-space: pre-wrap; }
+  .call { margin-top: 34px; border-top: 1px solid #171a1e; padding-top: 18px; }
+  .call input { width: 100%; margin-top: 12px; padding: 12px 0; background: transparent;
+                border: 0; border-bottom: 1px solid #262b31; color: var(--ink);
+                font: 16px/1.2 inherit; border-radius: 0; -webkit-appearance: none; appearance: none;
+                transition: border-color .12s ease; }
+  .call input::placeholder { color: #4b535c; letter-spacing: 0; }
+  .call input:hover { border-bottom-color: #333a42; }
+  .call input:focus { outline: none; border-bottom-color: #6f7b88; }
+  .call button { margin-top: 18px; }
+  .strip { position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; align-items: center;
+           padding: 14px 0 calc(14px + env(safe-area-inset-bottom));
+           justify-content: center;
+           background: rgba(10, 11, 12, .9);
+           -webkit-backdrop-filter: blur(20px) saturate(120%);
+           backdrop-filter: blur(20px) saturate(120%); border-top: 1px solid #171a1e; }
+  button { font: inherit; color: var(--body); background: transparent; border: 1px solid var(--line-strong);
+           border-radius: 2px; padding: 0 20px; height: 50px; cursor: pointer;
+           font-size: var(--t-1); letter-spacing: .18em; text-transform: uppercase;
+           transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+           -webkit-appearance: none; appearance: none; }
+  button:hover { border-color: #3b434c; color: var(--ink); }
+  button:active { background: #101317; border-color: #3b434c; }
+  button:focus-visible { outline: 1px solid #6f7b88; outline-offset: 3px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .strip-inner { display: flex; gap: 10px; align-items: center; width: 100%; max-width: 640px;
+                 padding: 0 28px; }
+  .alts { display: flex; gap: 2px; align-items: center; }
+  #record { background: #14171b; color: var(--ink); flex: 1; max-width: 260px; }
+  #record.live { background: #1c1513; border-color: #4c2c26; color: #f0c9c3; }
+  #record.loading { color: var(--muted); }
+  .strip .ghost { border-color: transparent; padding: 0 12px; color: var(--muted); }
+  .strip .ghost:hover { color: var(--ink); border-color: transparent; background: transparent; }
+  .strip .ghost:active { background: transparent; }
+  @media (max-width: 520px) {
+    main { padding: 88px 20px 156px; }
+    .top { padding: 20px 20px; }
+    button { height: 48px; padding: 0 16px; }
+    .strip { padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); }
+    .strip-inner { padding: 0 20px; }
+    .strip-inner { flex-direction: column; align-items: stretch; gap: 8px; }
+    .alts { justify-content: center; order: 1; }
+    #record { order: 2; max-width: none; }
+    .alts .ghost { height: 36px; }
+    .row { grid-template-columns: 74px 1fr; gap: 12px; }
+    .line .said { font-size: 17px; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="mark">Kal</div>
-  <div class="rule"></div>
-  <h1>The call you keep avoiding.</h1>
-  <p class="sub">Leave one voice note. Kal works out what you want before it dials.</p>
-
-  <button id="record">Record your note</button>
-  <button id="sample" class="quiet">Or try a sample note (not your voice)</button>
-  <button id="photo" class="quiet">Or send a photo of a handwritten list</button>
-  <input type="file" id="photoFile" accept="image/*,application/pdf" hidden>
-  <div id="photoWrap"></div>
-
-  <div class="status" id="status" data-state="idle"><span class="dot"></span><span id="statusText">Nothing recorded yet</span></div>
-  <p class="why" id="why"></p>
-
-  <div class="lines" id="lines"></div>
+<header class="top"><span class="mark">Kal</span></header>
+<main>
+  <h1 id="lede">What are you putting off?</h1>
+  <p class="sub" id="sub">Say it. Or send a photo of the list.</p>
+  <div id="status" data-state="idle"><span id="statusText"></span><span id="why"></span></div>
+  <div id="lines"></div>
   <div class="card hidden" id="card"></div>
+  <div id="photoWrap"></div>
   <div id="callWrap"></div>
   <div class="err" id="err"></div>
-</div>
+</main>
+<footer class="strip">
+  <div class="strip-inner">
+    <button id="record" aria-label="Record your note">Speak</button>
+    <div class="alts">
+      <button id="sample" class="ghost" aria-label="Or try a sample note">Sample</button>
+      <button id="photo" class="ghost" aria-label="Or send a photo of a handwritten list">Photo</button>
+    </div>
+  </div>
+  <input type="file" id="photoFile" accept="image/*,application/pdf" hidden>
+</footer>
 <script>
 const recordBtn = document.getElementById('record');
 const sampleBtn = document.getElementById('sample');
@@ -393,8 +435,21 @@ let sessionId = null;
 
 function setStatus(state, text, why) {
   statusEl.dataset.state = state;
-  statusText.textContent = text;
+  statusText.textContent = text || '';
   whyEl.textContent = why || '';
+  statusEl.classList.toggle('on', !!text);
+}
+
+function answered(on) {
+  document.body.classList.toggle('answered', !!on);
+}
+
+function busy(on) {
+  recordBtn.disabled = !!on;
+  sampleBtn.disabled = !!on;
+  photoBtn.disabled = !!on;
+  recordBtn.textContent = on ? 'Reading' : 'Speak';
+  recordBtn.classList.toggle('loading', !!on);
 }
 
 function clearOutput() {
@@ -404,6 +459,8 @@ function clearOutput() {
   callWrap.innerHTML = '';
   photoWrap.innerHTML = '';
   errEl.textContent = '';
+  setStatus('idle', '', '');
+  answered(false);
 }
 
 function addLine(transcript) {
@@ -411,7 +468,7 @@ function addLine(transcript) {
   el.className = 'line';
   const who = document.createElement('div');
   who.className = 'who';
-  who.textContent = 'you said, in ' + (transcript.primary_label || 'the note language');
+  who.textContent = 'you said';
   const said = document.createElement('div');
   said.className = 'said';
   said.textContent = transcript.primary || '';
@@ -420,7 +477,7 @@ function addLine(transcript) {
   linesEl.appendChild(el);
 }
 
-function goalCard(goal, prism, isSample) {
+function goalCard(goal, isSample) {
   const rows = [
     ['action', goal.action || 'unclear'],
     ['about', goal.subject || 'unclear'],
@@ -429,8 +486,9 @@ function goalCard(goal, prism, isSample) {
   ];
   const points = goal.points || [];
   cardEl.className = 'card';
-  cardEl.innerHTML = '<div class="label">what Kal understood' + (isSample ? ' (sample note)' : '') + '</div>' +
-    rows.map(function () { return '<div class="row"><span></span><span></span></div>'; }).join('');
+  cardEl.innerHTML = '<div class="label">the ask' + (isSample ? ' (sample note)' : '') +
+    '</div><div class="rows">' +
+    rows.map(function () { return '<div class="row"><span></span><span></span></div>'; }).join('') + '</div>';
   const cells = cardEl.querySelectorAll('.row');
   rows.forEach(function (pair, i) {
     cells[i].firstChild.textContent = pair[0];
@@ -439,8 +497,8 @@ function goalCard(goal, prism, isSample) {
   if (points.length) {
     const head = document.createElement('div');
     head.className = 'label';
-    head.style.marginTop = '16px';
-    head.textContent = 'every point Kal heard (' + points.length + ')';
+    head.style.marginTop = '26px';
+    head.textContent = 'everything you said (' + points.length + ')';
     cardEl.appendChild(head);
     const list = document.createElement('ul');
     list.className = 'points';
@@ -451,42 +509,32 @@ function goalCard(goal, prism, isSample) {
     });
     cardEl.appendChild(list);
   }
-  if (prism && prism.verdict) {
-    const pct = Math.round((prism.callable || 0) * 100);
-    const badge = document.createElement('div');
-    badge.className = 'badge' + (prism.verdict === 'call' ? '' : (prism.verdict === 'ask' ? ' amber' : ' grey'));
-    badge.textContent = prism.verdict === 'call'
-      ? 'Prism: this needs a call (' + pct + '%)'
-      : (prism.verdict === 'ask' ? 'Prism: not sure, one detail missing (' + pct + '%)' : 'Prism: not a call (' + pct + '%)');
-    cardEl.appendChild(badge);
-  }
 }
 
 function showCallButton() {
   callWrap.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'call';
   const label = document.createElement('div');
   label.className = 'label';
   label.textContent = 'the number to ring';
-  label.style.marginTop = '18px';
   const input = document.createElement('input');
   input.type = 'tel';
   input.id = 'to';
-  input.placeholder = '+918041234567';
-  input.style.cssText = 'width:100%;margin-top:6px;padding:14px 16px;border-radius:12px;' +
-    'border:1px solid #262e3a;background:#11151c;color:#eef2f7;font:16px/1 inherit;';
+  input.placeholder = '+91 80412 34567';
   const button = document.createElement('button');
   button.textContent = 'Place the call';
-  button.style.marginTop = '10px';
   button.addEventListener('click', function () { placeCall(button, input.value); });
-  callWrap.appendChild(label);
-  callWrap.appendChild(input);
-  callWrap.appendChild(button);
+  wrap.appendChild(label);
+  wrap.appendChild(input);
+  wrap.appendChild(button);
+  callWrap.appendChild(wrap);
 }
 
 async function placeCall(button, to) {
   if (!sessionId) return;
   button.disabled = true;
-  setStatus('calling', 'Calling', 'ringing the company now');
+  setStatus('calling', 'Calling', 'the call is running; the outcome arrives when it ends');
   let data;
   try {
     const res = await fetch('/api/call', {
@@ -501,12 +549,11 @@ async function placeCall(button, to) {
     return;
   }
   if (data.state === 'calling') {
-    setStatus('calling', 'Calling', 'the call is running; the outcome arrives when it ends');
     pollCall();
     return;
   }
   if (data.blocked) {
-    setStatus('ready', 'Ready to call', data.blocked);
+    setStatus('ready', 'Needs a call', data.blocked);
     button.disabled = false;
     return;
   }
@@ -529,7 +576,7 @@ function watchSession() {
         watcher = null;
         callWrap.innerHTML = '';
         setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call',
-          data.reference ? 'Reference: ' + data.reference : (data.outcome || ''));
+          data.reference ? 'reference ' + data.reference : (data.outcome || ''));
       }
     } catch (e) { /* keep watching */ }
   }, 4000);
@@ -541,8 +588,8 @@ async function pollCall() {
     const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
     const data = await res.json();
     if (data.state === 'completed' || data.state === 'failed') {
-      const line = data.reference ? 'Reference: ' + data.reference : (data.outcome || '');
-      setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call', line);
+      setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call',
+        data.reference ? 'reference ' + data.reference : (data.outcome || ''));
       return;
     }
   } catch (e) { /* keep waiting */ }
@@ -551,9 +598,9 @@ async function pollCall() {
 
 async function send(blob, isSample) {
   clearOutput();
-  setStatus('reading', 'Reading the note', isSample ? 'a sample note, sent through the same pipeline' : 'hearing it, deciding whether it needs a call');
-  recordBtn.disabled = true;
-  sampleBtn.disabled = true;
+  answered(true);
+  setStatus('reading', 'Reading', isSample ? 'a sample note, through the same pipeline' : 'hearing it, deciding whether it needs a call');
+  busy(true);
   let data;
   try {
     const res = await fetch('/api/run', {
@@ -564,27 +611,25 @@ async function send(blob, isSample) {
     data = await res.json();
   } catch (e) {
     setStatus('failed', 'Nothing came back', String(e));
-    recordBtn.disabled = false;
-    sampleBtn.disabled = false;
+    busy(false);
     return;
   }
-  recordBtn.disabled = false;
-  sampleBtn.disabled = false;
+  busy(false);
   if (data.error) {
     setStatus('failed', 'Nothing came back', data.error);
     return;
   }
   sessionId = data.session;
   if (data.transcript) addLine(data.transcript);
-  goalCard(data.goal, data.prism, isSample);
+  goalCard(data.goal, isSample);
   watchSession();
   if (data.state === 'ready') {
-    setStatus('ready', 'Ready to call', 'Kal knows what the call is for');
+    setStatus('ready', 'Needs a call', 'Kal knows what to ask for');
     showCallButton();
   } else if (data.state === 'needs-detail') {
-    setStatus('needs-detail', 'Needs one more detail', 'say what to do about it and what it is about');
+    setStatus('needs-detail', 'One detail missing', 'say what to do, and what it is about');
   } else {
-    setStatus('not-a-call', 'Not a call', 'this reads as a note or a reminder, not something to ring about');
+    setStatus('not-a-call', 'Not a call', 'this reads as a note or a reminder');
   }
 }
 
@@ -599,8 +644,7 @@ async function toggleRecording() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
-    setStatus('failed', 'No microphone', 'the browser did not give the microphone: ' + e.name +
-      '. Try the sample note instead.');
+    setStatus('failed', 'No microphone', 'the browser did not give the microphone: ' + e.name);
     return;
   }
   chunks = [];
@@ -614,7 +658,8 @@ async function toggleRecording() {
   recorder.addEventListener('stop', function () {
     clearInterval(timer);
     stream.getTracks().forEach(function (track) { track.stop(); });
-    recordBtn.textContent = 'Record your note';
+    recordBtn.textContent = 'Speak';
+    recordBtn.classList.remove('live');
     const seconds = Math.floor((Date.now() - started) / 1000);
     // The final chunk is delivered just before stop; wait for it to be in hand
     // before the blob is built, or the end of the note is lost.
@@ -624,22 +669,36 @@ async function toggleRecording() {
         setStatus('failed', 'Nothing recorded', 'the recording was empty; try again');
         return;
       }
-      setStatus('reading', 'Reading the note',
-        'recorded ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') +
-        ', ' + Math.round(blob.size / 1024) + ' KB');
       send(blob, false);
     }, 120);
   });
   // A chunk every half second, so a long note never depends on one buffer at the end.
   recorder.start(500);
-  recordBtn.textContent = 'Stop and send';
+  recordBtn.textContent = 'Stop';
+  recordBtn.classList.add('live');
   const started = Date.now();
+  answered(true);
   setStatus('recording', 'Recording', 'tap stop when you are done');
   timer = setInterval(function () {
     const seconds = Math.floor((Date.now() - started) / 1000);
     statusText.textContent = 'Recording ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   }, 250);
 }
+
+recordBtn.addEventListener('click', toggleRecording);
+
+sampleBtn.addEventListener('click', async function () {
+  setStatus('reading', 'Loading the sample', '');
+  answered(true);
+  try {
+    const res = await fetch('/sample.wav');
+    if (!res.ok) throw new Error('no sample file');
+    const blob = await res.blob();
+    send(new Blob([blob], { type: 'audio/wav' }), true);
+  } catch (e) {
+    setStatus('failed', 'No sample', String(e));
+  }
+});
 
 photoBtn.addEventListener('click', function () { photoFile.click(); });
 
@@ -651,12 +710,9 @@ photoFile.addEventListener('change', function () {
 
 async function sendPhoto(file) {
   clearOutput();
-  photoBtn.disabled = true;
-  const note = document.createElement('div');
-  note.className = 'label';
-  note.style.marginTop = '16px';
-  note.textContent = 'reading the photo…';
-  photoWrap.appendChild(note);
+  answered(true);
+  busy(true);
+  setStatus('reading', 'Reading the photo', '');
   let data;
   try {
     const res = await fetch('/api/photo', {
@@ -666,33 +722,26 @@ async function sendPhoto(file) {
     });
     data = await res.json();
   } catch (e) {
-    note.textContent = 'the photo did not go through: ' + e;
-    photoBtn.disabled = false;
+    setStatus('failed', 'The photo did not go through', String(e));
+    busy(false);
     return;
   }
-  photoBtn.disabled = false;
-  photoWrap.innerHTML = '';
+  busy(false);
   if (data.error) {
-    const bad = document.createElement('div');
-    bad.className = 'err';
-    bad.textContent = data.error;
-    photoWrap.appendChild(bad);
+    setStatus('failed', 'Could not read that', data.error);
     return;
   }
   const card = document.createElement('div');
   card.className = 'card';
-  card.style.marginTop = '16px';
   const head = document.createElement('div');
   head.className = 'label';
-  head.textContent = 'what the photo said (' + data.tasks.length + ')';
+  head.textContent = 'from the photo (' + data.tasks.length + ')';
   card.appendChild(head);
   const list = document.createElement('ul');
   list.className = 'points';
   data.tasks.forEach(function (task) {
     const item = document.createElement('li');
-    const line = document.createElement('div');
-    line.textContent = [task.action, task.subject].filter(Boolean).join(' ') || 'unclear';
-    item.appendChild(line);
+    item.textContent = [task.action, task.subject].filter(Boolean).join(' ') || 'unclear';
     const extra = [task.when, task.reason].filter(Boolean).join(' · ');
     if (extra) {
       const sub = document.createElement('div');
@@ -704,22 +753,8 @@ async function sendPhoto(file) {
   });
   card.appendChild(list);
   photoWrap.appendChild(card);
-  setStatus('idle', 'Read the photo', 'a photo is not a call; record a note when you want one made');
+  setStatus('idle', 'Read from a photo', 'a photo is not a call; speak when you want one made');
 }
-
-recordBtn.addEventListener('click', toggleRecording);
-
-sampleBtn.addEventListener('click', async function () {
-  setStatus('reading', 'Loading the sample', '');
-  try {
-    const res = await fetch('/sample.wav');
-    if (!res.ok) throw new Error('no sample file');
-    const blob = await res.blob();
-    send(new Blob([blob], { type: 'audio/wav' }), true);
-  } catch (e) {
-    setStatus('failed', 'No sample', String(e));
-  }
-});
 </script>
 </body>
 </html>
