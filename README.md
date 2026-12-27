@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-232 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+239 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -303,12 +303,17 @@ names the subject, the reason and every point, and the goal parser shapes the ca
 There is no pre-recorded run behind the button, and nothing caps the length: chunks
 arrive every half second, the buffered data is asked for before the recorder stops,
 and the blob is built after the last chunk is in hand, so a twenty second note is
-twenty seconds and not six.
+twenty seconds and not six. If a recording does run past its audio and comes back
+with its first words spoken again at the end, `trim_repeated_opening()` cuts that
+tail in the transcription itself, so the repeat never reaches the goal, the points
+or the card.
 
-The transcript reads the way the person speaks. A Hindi note comes back in Roman
-letters, Hinglish as it was said, with the Devanagari underneath because Saaras was
-asked for it anyway; a note in any other language keeps its own script, and the
-English sits under both for whoever is reading.
+The transcript is shown once, the way the person speaks: a Hindi note comes back in
+Roman letters as Hinglish, and a note in any other language keeps its own script.
+That one line is what Prism, the goal parser and the points list read, so a Hindi
+note costs two Saaras calls, not three, and the same words are never printed twice.
+The English a reader needs is in the points list, which is plain English whatever
+language the note came in.
 The sample is a second button that says it is a sample, and its result is labelled
 "sample note" so nobody mistakes one for the other.
 
@@ -334,17 +339,17 @@ the page, rather than a button that does nothing. When a call ends, Sarvam posts
 webhook to `/api/webhook`, the page picks up the outcome on its next poll, and the
 status line becomes "Call completed" with the reference number.
 
-**Cost guard.** Every note spends Sarvam credits: two speech calls and a Prism
-decision. So the page refuses audio over 2 MB before sending it, accepts three notes
+**Cost guard.** Every note spends Sarvam credits: two speech calls for a Hindi note
+and one for any other language, plus a Prism decision. So the page refuses audio over 2 MB before sending it, accepts three notes
 per ten minutes per address, and serves the sample from a file in the repo instead of
 making a fresh text-to-speech call each time.
 
 **Tested where, and what was not.** The recording path was run in a real Chrome with
 `MediaRecorder` and a real upload, and the audio it recorded went through the real
 Saaras, Prism and 105B calls. A twenty second note recorded from press to press: the
-page reported `Recording 0:20`, the whole note came back, the transcript line was
-Hinglish with the Devanagari underneath, the card listed all eight points, and the
-line said "Ready to call" at 95%. The microphone in that test was Chrome's synthetic
+page reported `Recording 0:21`, the whole note came back, the transcript line was one
+line of Hinglish, the card listed all eight points, and the line said "Ready to call"
+at 95%. The microphone in that test was Chrome's synthetic
 audio device fed with a recording of the note, not a physical microphone in someone's
 hand, so the one thing still unproven is a real person speaking into a real phone. The
 "Call completed" state was exercised by replaying a Sarvam webhook payload at the
