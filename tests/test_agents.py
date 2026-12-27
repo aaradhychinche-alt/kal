@@ -134,6 +134,16 @@ class BuildCallTests(unittest.TestCase):
         self.assertEqual(payload["webhook_config"]["url"], "https://kal.example.com/hook")
         self.assertEqual(payload["webhook_config"]["metadata"], {"goal": "broadband"})
 
+    def test_the_opening_line_the_105b_wrote_is_what_the_agent_says_first(self):
+        payload = build_call(
+            GOAL, "+918041234567", SETUP,
+            language="hi-IN",
+            opening_line="Namaste, main Kal bol raha hoon.",
+        )
+        overrides = payload["app_config"]["app_overrides"]
+        self.assertEqual(overrides["initial_bot_message"], "Namaste, main Kal bol raha hoon.")
+        self.assertEqual(overrides["initial_language_name"], "Hindi")
+
     def test_the_url_carries_the_org_and_the_workspace(self):
         self.assertEqual(
             outbound_url(SETUP),

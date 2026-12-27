@@ -222,10 +222,11 @@ class EachLanguageEndToEndTests(unittest.TestCase):
         self.assertIn("its own script", instruction)
         self.assertIn("not romanised", instruction)
 
-    def test_without_a_language_the_prompt_is_unchanged(self):
+    def test_without_a_language_the_note_decides_and_no_language_is_named(self):
         messages = build_messages("cancel the broadband")
-        self.assertEqual(len(messages), 2)
+        self.assertEqual(len(messages), 3)
         self.assertNotIn("speaks", messages[-1]["content"])
+        self.assertIn("own script", messages[-1]["content"])
 
 
 if __name__ == "__main__":
