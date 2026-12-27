@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-243 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+247 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -296,6 +296,10 @@ about how to reach a person.
 ## The page
 
 `python3 -m kal.web` serves one page on http://127.0.0.1:8000, sized for a phone.
+The surface is one input and one answer: a wordmark, a question, a strip with one
+primary control on it, and then whatever the note or the photo produced. No model
+name, no score, no job log and no settings are on the first screen; the machinery
+stays in the code, and a test fails if a model name ever appears on the page.
 The button opens the microphone with `getUserMedia`, records with `MediaRecorder`
 until it is pressed again, and posts the audio to `/api/run`, which runs exactly what
 the CLI runs: Saaras hears the note, Prism decides whether it needs a call, the 105B
@@ -321,10 +325,12 @@ about, the date if one was written next to it and the reason. The photo is read 
 its own and does not touch the note, the session or the call: the status line says
 "Read the photo" and the note path is left exactly as it was.
 
-The page has one status line, because the question a stranger has is what happened:
+The page says what happened in one line above the answer, because that is the
+question a stranger has:
 
-The card under it keeps the four fields the call is shaped by and lists every point
-Kal heard, so nothing a person said disappears between the microphone and the phone.
+Under it, "the ask" keeps the four fields the call is shaped by and the list keeps
+every point Kal heard, so nothing a person said disappears between the microphone and
+the phone.
 
 | The line | What it means |
 | --- | --- |
