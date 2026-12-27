@@ -9,6 +9,7 @@ from kal.dialogue import (
     build_messages,
     next_move,
     opening_line,
+    read_reading,
     spoken_line,
 )
 from kal.goal import parse_goal
@@ -156,3 +157,34 @@ class OpeningLineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadingRequestTests(unittest.TestCase):
+    """The points list is read from one line and must not wander."""
+
+    def send_with(self, reply):
+        seen = {}
+
+        def transport(url, headers, body, content_type, timeout):
+            seen["body"] = json.loads(body)
+            return 200, completion(reply)
+
+        return transport, seen
+
+    def test_the_points_are_read_at_temperature_zero(self):
+        transport, seen = self.send_with('{"subject": "s", "reason": "r", "points": ["p"]}')
+        read_reading("Mera broadband kaam nahi kar raha", api_key="k", transport=transport)
+        self.assertEqual(seen["body"]["temperature"], 0.0)
+
+    def test_the_points_prompt_asks_for_english_whatever_the_note(self):
+        transport, seen = self.send_with('{"subject": "s", "reason": "r", "points": ["p"]}')
+        read_reading("Mera broadband kaam nahi kar raha", api_key="k", transport=transport)
+        system = seen["body"]["messages"][0]["content"]
+        self.assertIn("in English", system)
+        self.assertIn("translate", system)
+
+    def test_a_point_is_never_dropped_for_sounding_like_another(self):
+        transport, seen = self.send_with('{"subject": "s", "reason": "r", "points": ["p"]}')
+        read_reading("note", api_key="k", transport=transport)
+        system = seen["body"]["messages"][0]["content"]
+        self.assertIn("never left out", system)
