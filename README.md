@@ -25,7 +25,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
 - `kal/config.py` reads the Sarvam API key from the environment and fails with a clear message when it is missing.
 - `kal/cli.py` is the entry point: text in, parsed goal out, or audio in, transcript then parsed goal out.
-- `kal/web.py` serves a small page with one button: it plays the sample voice note, sends it to Saaras twice, and shows the goal it understood. `python3 -m kal.web`, then http://127.0.0.1:8000.
+- `kal/web.py` serves the page: a real microphone recording, the same pipeline as the CLI, and one status line that says what happened. `python3 -m kal.web`, then http://127.0.0.1:8000.
 - `kal/translate.py` translates the reminder when the person asks to hear it in a language other than the one they left the note in.
 - `kal/transliterate.py` moves a typed Roman note into the language's own script before anything reads it.
 - `kal/vision.py` reads a photo or PDF of a handwritten list into one call goal per chore, through Sarvam Vision.
@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-207 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+228 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -248,6 +248,50 @@ decision layer for the loop Kal drives itself, and the operator keys it would us
 passed into the live call as `ivr_operator_keys` so the two paths cannot disagree
 about how to reach a person.
 
+## The page
+
+`python3 -m kal.web` serves one page on http://127.0.0.1:8000, sized for a phone.
+The button opens the microphone with `getUserMedia`, records with `MediaRecorder`,
+and posts the audio to `/api/run`, which runs exactly what the CLI runs: Saaras hears
+the note twice, Prism decides whether it needs a call, the goal parser turns it into
+an action, a subject and a reason. There is no pre-recorded run behind the button.
+The sample is a second button that says it is a sample, and its result is labelled
+"sample note" so nobody mistakes one for the other.
+
+The page has one status line, because the question a stranger has is what happened:
+
+| The line | What it means |
+| --- | --- |
+| Recording 0:07 | the microphone is open and the timer is running |
+| Reading the note | the audio is with Sarvam |
+| Ready to call | the goal is complete and Prism says it is a call |
+| Needs one more detail | something is missing, or Prism is not sure enough to spend a call |
+| Not a call | Prism read it as a note, a question or a reminder |
+| Calling | a call was placed and is running |
+| Call completed | the call came back, with what was agreed and the reference number |
+| Could not call | the call was refused, with the reason |
+
+Placing the call asks for the company's number first, then says exactly what is
+missing if the telephony is not set up: the same seven settings the CLI lists, on
+the page, rather than a button that does nothing. When a call ends, Sarvam posts its
+webhook to `/api/webhook`, the page picks up the outcome on its next poll, and the
+status line becomes "Call completed" with the reference number.
+
+**Cost guard.** Every note spends Sarvam credits: two speech calls and a Prism
+decision. So the page refuses audio over 2 MB before sending it, accepts three notes
+per ten minutes per address, and serves the sample from a file in the repo instead of
+making a fresh text-to-speech call each time.
+
+**Tested where, and what was not.** The recording path was run in a real Chrome with
+`MediaRecorder` and a real upload, and the audio it recorded went through the real
+Saaras and Prism calls: six seconds of a Hinglish note came back as four lines with
+their English, the goal cancel / broadband / router shuts down every day / january,
+and "Ready to call". The microphone in that test was Chrome's synthetic audio device
+fed with `kal/sample-note.wav`, not a physical microphone in someone's hand, so the
+one thing still unproven is a real person speaking into a real phone. The "Call
+completed" state was exercised by replaying a Sarvam webhook payload at the page, not
+by a real call, because a real call needs the phone number the README lists above.
+
 ## Languages
 
 A call goes through three Sarvam models, and they do not cover the same languages:
@@ -396,11 +440,13 @@ kal/
   translate.py  one line, another language
   transliterate.py  typed Roman note -> its own script
   vision.py     a photo of a list -> one goal per chore
+  sample-note.wav  the note the page's sample button sends
   speech.py     audio -> text through Saaras
   state.py      one call: stages, turns, outcome, reference
 agent.md        the voice agent's instruction, committed in the dashboard
 tests/
   test_agents.py
+  test_web.py
   test_ivr.py
   test_clone.py
   test_decide.py
@@ -420,7 +466,7 @@ tests/
 - One real call to a real call centre, with the webhook landing in `apply_report()` and the reference number coming back.
 - Run one real voice note through Saaras and keep the transcript as a fixture, one per language.
 - One live IVR, so the menus stop being transcriptions and start being recordings.
-- A live link that shows one real call end to end.
+- A live link that shows one real call end to end, with the page's recording button working on a real phone microphone.
 
 ## License
 
