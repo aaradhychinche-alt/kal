@@ -126,37 +126,33 @@ def state_for(goal, decision=None):
 def read_note(audio_path, transcribe_fn=None, decide_fn=None, reading_fn=None):
     """The whole pipeline for one note: hear it, decide about it, understand it.
 
-    The line a person reads first is the note the way they said it: a Hindi note
-    comes back in Roman letters, Hinglish as it was spoken, and a note in any other
-    language keeps its own script. Saaras can do both, so a Hindi note is read twice,
-    once for the script and once for the Roman line, and the script is shown
-    underneath because it is already in hand.
+    The note is shown once, the way the person said it: a Hindi note comes back in
+    Roman letters as Hinglish, and a note in any other language keeps its own script.
+    That one line is what Prism, the goal parser and the points list read, so a note
+    costs two Saaras calls at most and the page never shows the same note twice.
     """
     hear = transcribe_fn or transcribe
     judge = decide_fn or decide
     read = reading_fn or read_reading
 
     spoken = hear(audio_path, mode="transcribe")
-    english = hear(audio_path, mode="translate")
 
     primary = spoken.text or ""
-    native = ""
     primary_label = languages.describe(spoken.language)
     if languages.normalise(spoken.language) == "hi-IN":
         roman = hear(audio_path, mode="translit")
         if (roman.text or "").strip():
             primary = roman.text
-            native = spoken.text or ""
             primary_label = "Hinglish"
 
     decision = None
     decision_error = ""
     try:
-        decision = judge(english.text or spoken.text)
+        decision = judge(primary)
     except (ConfigError, DecisionError) as error:
         decision_error = str(error)
 
-    goal = parse_goal(english.text or primary)
+    goal = parse_goal(primary)
     if decision is not None:
         goal = sharpen(goal, decision)
 
@@ -165,7 +161,7 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None, reading_fn=None):
     # rambling note badly: "because: broadband working" is the opposite of what was said.
     points_error = ""
     try:
-        reading = read(english.text or primary)
+        reading = read(primary)
     except (ConfigError, DialogueError) as error:
         reading = Reading()
         points_error = str(error)
@@ -187,8 +183,6 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None, reading_fn=None):
         "transcript": {
             "primary": primary,
             "primary_label": primary_label,
-            "native": native,
-            "english": english.text or "",
         },
         "language": {
             "answer": speaking.code,
@@ -321,7 +315,6 @@ PAGE = """<!doctype html>
   .lines { margin: 6px 0 0; }
   .line { padding: 12px 0; border-bottom: 1px solid var(--line); }
   .line .said { font-size: 20px; }
-  .line .native { color: #b8c2cf; font-size: 16px; margin-top: 6px; }
   .line .en { color: var(--muted); font-size: 15px; margin-top: 6px; }
   .line .who { color: var(--muted); font-size: 12px; text-transform: lowercase; }
   .card { margin-top: 22px; background: var(--card); border: 1px solid var(--line);
@@ -401,18 +394,6 @@ function addLine(transcript) {
   said.textContent = transcript.primary || '';
   el.appendChild(who);
   el.appendChild(said);
-  if (transcript.native && transcript.native !== transcript.primary) {
-    const native = document.createElement('div');
-    native.className = 'native';
-    native.textContent = transcript.native;
-    el.appendChild(native);
-  }
-  if (transcript.english) {
-    const en = document.createElement('div');
-    en.className = 'en';
-    en.textContent = transcript.english;
-    el.appendChild(en);
-  }
   linesEl.appendChild(el);
 }
 
