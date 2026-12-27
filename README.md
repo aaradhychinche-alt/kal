@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-236 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+243 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -49,7 +49,7 @@ Nine Sarvam products are wired in, and the table says which of them have been pr
 | Bulbul | `POST /text-to-speech` | speaks the reminder in the language it was asked for | live, all eleven languages |
 | Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | live, Hindi to Tamil and English to Odia |
 | Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | live, Roman Hindi and Roman Tamil |
-| Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | live, one photographed list of three chores |
+| Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | live, from the page and the CLI, three chores from one photo |
 | Sarvam Prism | `POST /v2/systemone` | decides whether a note needs a call at all, and what it wants done | live, six notes, both verdicts |
 | Voice Agents | `POST /outbounds/.../outbounds` | makes the call: IVR, the human, the reference number | wired, not tested: cannot dial without a phone number |
 | Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | live, created, spoken with, deleted |
@@ -315,6 +315,12 @@ language the note came in.
 The sample is a second button that says it is a sample, and its result is labelled
 "sample note" so nobody mistakes one for the other.
 
+A third button sends a photo or a PDF of a handwritten list to `/api/photo`, which
+runs it through Sarvam Vision and prints one line per chore: the action, what it is
+about, the date if one was written next to it and the reason. The photo is read on
+its own and does not touch the note, the session or the call: the status line says
+"Read the photo" and the note path is left exactly as it was.
+
 The page has one status line, because the question a stranger has is what happened:
 
 The card under it keeps the four fields the call is shaped by and lists every point
@@ -338,7 +344,7 @@ webhook to `/api/webhook`, the page picks up the outcome on its next poll, and t
 status line becomes "Call completed" with the reference number.
 
 **Cost guard.** Every note spends Sarvam credits: two speech calls for a Hindi note
-and one for any other language, plus a Prism decision. So the page refuses audio over 2 MB before sending it, accepts three notes
+and one for any other language, plus a Prism decision. A photo is one Vision job. So the page refuses audio over 2 MB before sending it, accepts three notes
 per ten minutes per address, and serves the sample from a file in the repo instead of
 making a fresh text-to-speech call each time.
 
