@@ -20,7 +20,7 @@ from . import languages, transliterate
 from .agents import CallError, place_call
 from .config import ConfigError, sarvam_api_key
 from .decide import DecisionError, decide, sharpen
-from .dialogue import DialogueError, opening_line
+from .dialogue import DialogueError, opening_line, read_reading
 from .goal import Goal, is_actionable, parse_goal
 from .ivr import IvrError, IvrSession, parse_menu, review_call
 from .reminder import speak_reminder
@@ -162,6 +162,20 @@ def main(argv=None):
         if not args.json:
             print("Prism: " + decision.describe())
 
+    if is_actionable(goal) and not args.ivr:
+        # Everything the person said, not only the four fields the call is shaped by.
+        try:
+            reading = read_reading(request, language=asked or None)
+            goal.points = reading.points
+            if reading.subject:
+                goal.subject = reading.subject
+            if reading.reason:
+                goal.reason = reading.reason
+        except (ConfigError, DialogueError) as error:
+            if not args.json:
+                print("Could not list the points (%s); the call goes ahead with the goal alone."
+                      % error, file=sys.stderr)
+
     if args.json:
         print(json.dumps(goal.as_dict(), indent=2))
     else:
@@ -183,12 +197,13 @@ def main(argv=None):
     if args.ivr:
         return _ivr(args, goal, asked or None)
 
+
     if args.opening:
         if not is_actionable(goal):
             print("No opening line: the goal is not clear enough to say out loud.", file=sys.stderr)
             return 1
         try:
-            reply = opening_line(goal, language=asked or None)
+            reply = opening_line(goal.brief(), language=asked or None)
         except (ConfigError, DialogueError) as error:
             print("Could not write the opening line: " + str(error), file=sys.stderr)
             return 2
@@ -220,7 +235,7 @@ def main(argv=None):
             return 1
         opening = ""
         try:
-            opening = opening_line(goal, language=asked or None).text
+            opening = opening_line(goal.brief(), language=asked or None).text
             print("Kal opens with: " + opening)
         except (ConfigError, DialogueError) as error:
             print(

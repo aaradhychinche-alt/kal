@@ -26,6 +26,7 @@ import json
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from typing import List
 
 from . import languages
 from .config import sarvam_api_key
@@ -105,19 +106,21 @@ def _parse(raw):
         return {"raw": raw}
 
 
-def build_messages(goal, state=None, language=None):
+def build_messages(goal, state=None, language=None, system=None):
     """Turn the goal and the transcript so far into a chat request."""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": system or SYSTEM_PROMPT}]
 
     brief = "The call is about: %s" % goal
     if state is not None and state.target:
         brief += "\nYou are calling: %s" % state.target
     messages.append({"role": "system", "content": brief})
 
-    if not language:
+    if not language and system is None:
         # Nothing told Kal which language to speak, so the note decides: the model
         # reads the note and answers in it, in that language's own script rather
-        # than in Roman letters, because the voice has to say it out loud.
+        # than in Roman letters, because the voice has to say it out loud. This is
+        # for the line Kal speaks; a model asked for a list of points answers in the
+        # language it was asked in, which is English.
         messages.append({
             "role": "system",
             "content": "Speak the language the request above is written in, and write it in that "
@@ -156,13 +159,14 @@ def next_move(
     timeout=60,
     language=None,
     max_tokens=200,
+    system=None,
 ):
     """Ask the 105B model what Kal should say next, in the caller's language."""
     key = api_key or sarvam_api_key()
 
     payload = {
         "model": model,
-        "messages": build_messages(goal, state, language),
+        "messages": build_messages(goal, state, language, system),
         "temperature": 0.3,
         "max_tokens": max_tokens,
     }
@@ -246,3 +250,116 @@ def opening_line(goal, language=None, api_key=None, transport=None, timeout=60):
     )
     reply.text = spoken_line(reply.text)
     return reply
+
+
+POINTS_SYSTEM = (
+    "You read one phone note and take it apart for an assistant who will make the call. "
+    "Reply with JSON only, no prose and no code fence, in this shape: "
+    "{\"subject\": \"...\", \"reason\": \"...\", \"points\": [\"...\", \"...\"]}. "
+    "subject is what the call is about, two to four words, as the person named it (broadband "
+    "connection, electricity bill). reason is why they are calling, one short phrase in their "
+    "own words. points is every point the person makes, one short English sentence each, in "
+    "the order they said them: do not merge two different things into one point, because a "
+    "fault, a bill that is wrong, a place, and a request to cancel or refund are separate "
+    "points when the person said them separately. Keep money amounts, months, dates, place "
+    "names and plan names exactly as they were said. Never drop a point, never summarise, "
+    "never advise, and never add anything that is not in the note."
+)
+
+MAX_POINTS = 8
+
+
+@dataclass
+class Reading:
+    """What the model took out of a note: its shape, and every point in it."""
+
+    subject: str = ""
+    reason: str = ""
+    points: List[str] = field(default_factory=list)
+
+    def is_empty(self):
+        return not (self.subject or self.reason or self.points)
+
+
+def parse_reading(text):
+    """The subject, reason and points out of the model's answer, or nothing when it did not
+    answer in JSON."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        if raw.lower().startswith("json"):
+            raw = raw[4:]
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start == -1 or end == -1:
+        return Reading()
+    try:
+        payload = json.loads(raw[start:end + 1])
+    except ValueError:
+        return Reading()
+    if not isinstance(payload, dict):
+        return Reading()
+
+    points = payload.get("points")
+    cleaned = []
+    if isinstance(points, list):
+        for point in points:
+            if not isinstance(point, str):
+                continue
+            line = point.strip(" -\u2022\t")
+            if line and line not in cleaned:
+                cleaned.append(line)
+    return Reading(
+        subject=str(payload.get("subject") or "").strip(),
+        reason=str(payload.get("reason") or "").strip(),
+        points=cleaned[:MAX_POINTS],
+    )
+
+
+def parse_points(text):
+    """The points out of the model's answer, or none when it did not answer in JSON."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        if raw.lower().startswith("json"):
+            raw = raw[4:]
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start == -1 or end == -1:
+        return []
+    try:
+        payload = json.loads(raw[start:end + 1])
+    except ValueError:
+        return []
+    points = payload.get("points") if isinstance(payload, dict) else None
+    if not isinstance(points, list):
+        return []
+    cleaned = []
+    for point in points:
+        if not isinstance(point, str):
+            continue
+        line = point.strip(" -\u2022\t")
+        if line and line not in cleaned:
+            cleaned.append(line)
+    return cleaned[:MAX_POINTS]
+
+
+def read_reading(note, api_key=None, transport=None, timeout=60, language=None):
+    """What the 105B makes of a note: its subject, its reason, and every point in it."""
+    reply = next_move(
+        note,
+        api_key=api_key,
+        transport=transport,
+        timeout=timeout,
+        language=language,
+        max_tokens=500,
+        system=POINTS_SYSTEM,
+    )
+    return parse_reading(reply.text)
+
+
+def read_points(note, api_key=None, transport=None, timeout=60, language=None):
+    """Every concrete point in a note, as short lines, from the 105B model."""
+    return read_reading(
+        note, api_key=api_key, transport=transport, timeout=timeout, language=language
+    ).points

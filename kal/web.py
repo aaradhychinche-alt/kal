@@ -39,6 +39,7 @@ from . import languages
 from .agents import CallError, apply_report, e164, place_call, read_report
 from .config import ConfigError, missing_voice_settings, sarvam_api_key
 from .decide import DecisionError, decide, sharpen
+from .dialogue import DialogueError, Reading, read_reading
 from .goal import Goal, is_actionable, parse_goal
 from .speech import SpeechError, transcribe
 from .state import CallState
@@ -111,7 +112,10 @@ SESSIONS_LOCK = threading.Lock()
 def state_for(goal, decision=None):
     """The word the page shows, from what Kal knows about this note."""
     if decision is not None and decision.verdict == "no call":
-        return "not-a-call"
+        # Prism read it as something other than a call request. If the rules still
+        # found an action in it ("cancel", and nothing else), what is missing is the
+        # detail, not the intent, so say that instead.
+        return "needs-detail" if goal.action else "not-a-call"
     if decision is not None and decision.verdict == "ask":
         return "needs-detail"
     if not is_actionable(goal):
@@ -119,13 +123,31 @@ def state_for(goal, decision=None):
     return "ready"
 
 
-def read_note(audio_path, transcribe_fn=None, decide_fn=None):
-    """The whole pipeline for one note: hear it, decide about it, understand it."""
+def read_note(audio_path, transcribe_fn=None, decide_fn=None, reading_fn=None):
+    """The whole pipeline for one note: hear it, decide about it, understand it.
+
+    The line a person reads first is the note the way they said it: a Hindi note
+    comes back in Roman letters, Hinglish as it was spoken, and a note in any other
+    language keeps its own script. Saaras can do both, so a Hindi note is read twice,
+    once for the script and once for the Roman line, and the script is shown
+    underneath because it is already in hand.
+    """
     hear = transcribe_fn or transcribe
     judge = decide_fn or decide
+    read = reading_fn or read_reading
 
     spoken = hear(audio_path, mode="transcribe")
     english = hear(audio_path, mode="translate")
+
+    primary = spoken.text or ""
+    native = ""
+    primary_label = languages.describe(spoken.language)
+    if languages.normalise(spoken.language) == "hi-IN":
+        roman = hear(audio_path, mode="translit")
+        if (roman.text or "").strip():
+            primary = roman.text
+            native = spoken.text or ""
+            primary_label = "Hinglish"
 
     decision = None
     decision_error = ""
@@ -134,9 +156,24 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None):
     except (ConfigError, DecisionError) as error:
         decision_error = str(error)
 
-    goal = parse_goal(english.text or spoken.text)
+    goal = parse_goal(english.text or primary)
     if decision is not None:
         goal = sharpen(goal, decision)
+
+    # Everything the person said, not only the four fields the call is shaped by. The
+    # model names the subject and the reason too, because the rules read a long,
+    # rambling note badly: "because: broadband working" is the opposite of what was said.
+    points_error = ""
+    try:
+        reading = read(english.text or primary)
+    except (ConfigError, DialogueError) as error:
+        reading = Reading()
+        points_error = str(error)
+    goal.points = reading.points
+    if reading.subject:
+        goal.subject = reading.subject
+    if reading.reason:
+        goal.reason = reading.reason
 
     speaking, fell_back = languages.answer_language(spoken.language)
     answer = {
@@ -147,8 +184,12 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None):
             "language_name": languages.describe(spoken.language),
             "probability": spoken.language_probability,
         },
-        "english": english.text,
-        "lines": split_lines(spoken.text, english.text),
+        "transcript": {
+            "primary": primary,
+            "primary_label": primary_label,
+            "native": native,
+            "english": english.text or "",
+        },
         "language": {
             "answer": speaking.code,
             "answer_name": speaking.name,
@@ -159,9 +200,12 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None):
             "subject": goal.subject,
             "reason": goal.reason,
             "months": goal.months,
+            "points": goal.points,
             "sentence": goal.sentence(),
+            "brief": goal.brief(),
             "ready": is_actionable(goal),
         },
+        "points_error": points_error,
     }
     if decision is not None:
         answer["prism"] = {
@@ -173,39 +217,6 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None):
     elif decision_error:
         answer["prism"] = {"verdict": "", "error": decision_error}
     return answer
-
-
-def split_lines(spoken, english):
-    """Pair the note's own clauses with the English sentences, in order.
-
-    Two models read the same audio and they do not always agree on how many
-    sentences it held, so a pairing is only shown when the counts match. When they
-    do not, the note is shown whole rather than mismatched line for line.
-    """
-    spoken_parts = [part.strip(" ।,") for part in (spoken or "").replace("।", ",").split(",")]
-    english_parts = [part.strip(" .") for part in (english or "").replace(".", "|").split("|")]
-    spoken_parts = [part for part in spoken_parts if part]
-    english_parts = [part for part in english_parts if part]
-    # The transcriber sometimes repeats the beginning of the note as a last
-    # segment. A part that only repeats the start of a line already shown is
-    # dropped rather than shown twice.
-    deduped = []
-    for part in spoken_parts:
-        key = part.lower().strip()
-        if any(key == other.lower() or other.lower().startswith(key) for other in deduped):
-            continue
-        deduped.append(part)
-    spoken_parts = deduped
-    if not spoken_parts:
-        return []
-    if abs(len(spoken_parts) - len(english_parts)) > 1:
-        # Too far apart to pair: show the note whole rather than line for line.
-        return [{"said": (spoken or "").strip(), "english": (english or "").strip()}]
-    count = min(len(spoken_parts), len(english_parts))
-    return [
-        {"said": spoken_parts[index], "english": english_parts[index]}
-        for index in range(count)
-    ]
 
 
 def start_call(session_id, to_number=""):
@@ -310,7 +321,9 @@ PAGE = """<!doctype html>
   .lines { margin: 6px 0 0; }
   .line { padding: 12px 0; border-bottom: 1px solid var(--line); }
   .line .said { font-size: 20px; }
-  .line .en { color: var(--muted); font-size: 15px; margin-top: 4px; }
+  .line .native { color: #b8c2cf; font-size: 16px; margin-top: 6px; }
+  .line .en { color: var(--muted); font-size: 15px; margin-top: 6px; }
+  .line .who { color: var(--muted); font-size: 12px; text-transform: lowercase; }
   .card { margin-top: 22px; background: var(--card); border: 1px solid var(--line);
           border-radius: 16px; padding: 18px; }
   .card.hidden { display: none; }
@@ -319,6 +332,8 @@ PAGE = """<!doctype html>
   .row + .row { border-top: 1px solid var(--line); }
   .row span:first-child { color: var(--muted); }
   .row span:last-child { text-align: right; }
+  .points { margin: 6px 0 0; padding-left: 20px; }
+  .points li { padding: 6px 0; font-size: 16px; line-height: 1.4; }
   .badge { display: inline-block; margin-top: 14px; border-radius: 999px; padding: 8px 15px;
            font-size: 14px; font-weight: 700; background: var(--accent); color: #0a1410; }
   .badge.amber { background: var(--amber); }
@@ -375,17 +390,29 @@ function clearOutput() {
   errEl.textContent = '';
 }
 
-function addLine(said, english) {
+function addLine(transcript) {
   const el = document.createElement('div');
   el.className = 'line';
-  const a = document.createElement('div');
-  a.className = 'said';
-  a.textContent = said;
-  const b = document.createElement('div');
-  b.className = 'en';
-  b.textContent = english || '';
-  el.appendChild(a);
-  el.appendChild(b);
+  const who = document.createElement('div');
+  who.className = 'who';
+  who.textContent = 'you said, in ' + (transcript.primary_label || 'the note language');
+  const said = document.createElement('div');
+  said.className = 'said';
+  said.textContent = transcript.primary || '';
+  el.appendChild(who);
+  el.appendChild(said);
+  if (transcript.native && transcript.native !== transcript.primary) {
+    const native = document.createElement('div');
+    native.className = 'native';
+    native.textContent = transcript.native;
+    el.appendChild(native);
+  }
+  if (transcript.english) {
+    const en = document.createElement('div');
+    en.className = 'en';
+    en.textContent = transcript.english;
+    el.appendChild(en);
+  }
   linesEl.appendChild(el);
 }
 
@@ -396,6 +423,7 @@ function goalCard(goal, prism, isSample) {
     ['because', goal.reason || 'not said'],
     ['month', (goal.months || []).join(', ') || 'none'],
   ];
+  const points = goal.points || [];
   cardEl.className = 'card';
   cardEl.innerHTML = '<div class="label">what Kal understood' + (isSample ? ' (sample note)' : '') + '</div>' +
     rows.map(function () { return '<div class="row"><span></span><span></span></div>'; }).join('');
@@ -404,6 +432,21 @@ function goalCard(goal, prism, isSample) {
     cells[i].firstChild.textContent = pair[0];
     cells[i].lastChild.textContent = pair[1];
   });
+  if (points.length) {
+    const head = document.createElement('div');
+    head.className = 'label';
+    head.style.marginTop = '16px';
+    head.textContent = 'every point Kal heard (' + points.length + ')';
+    cardEl.appendChild(head);
+    const list = document.createElement('ul');
+    list.className = 'points';
+    points.forEach(function (point) {
+      const item = document.createElement('li');
+      item.textContent = point;
+      list.appendChild(item);
+    });
+    cardEl.appendChild(list);
+  }
   if (prism && prism.verdict) {
     const pct = Math.round((prism.callable || 0) * 100);
     const badge = document.createElement('div');
@@ -528,7 +571,7 @@ async function send(blob, isSample) {
     return;
   }
   sessionId = data.session;
-  (data.lines || []).forEach(function (pair) { addLine(pair.said, pair.english); });
+  if (data.transcript) addLine(data.transcript);
   goalCard(data.goal, data.prism, isSample);
   watchSession();
   if (data.state === 'ready') {
@@ -543,6 +586,7 @@ async function send(blob, isSample) {
 
 async function toggleRecording() {
   if (recorder && recorder.state === 'recording') {
+    try { recorder.requestData(); } catch (e) { /* nothing buffered */ }
     recorder.stop();
     return;
   }
@@ -556,22 +600,34 @@ async function toggleRecording() {
     return;
   }
   chunks = [];
-  recorder = new MediaRecorder(stream);
+  recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
   recorder.addEventListener('dataavailable', function (event) {
     if (event.data && event.data.size) chunks.push(event.data);
+  });
+  recorder.addEventListener('error', function (event) {
+    setStatus('failed', 'Recording failed', String(event.error || event));
   });
   recorder.addEventListener('stop', function () {
     clearInterval(timer);
     stream.getTracks().forEach(function (track) { track.stop(); });
     recordBtn.textContent = 'Record your note';
-    const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-    if (blob.size < 1000) {
-      setStatus('failed', 'Nothing recorded', 'the recording was empty; try again');
-      return;
-    }
-    send(blob, false);
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    // The final chunk is delivered just before stop; wait for it to be in hand
+    // before the blob is built, or the end of the note is lost.
+    setTimeout(function () {
+      const blob = new Blob(chunks, { type: (recorder && recorder.mimeType) || 'audio/webm' });
+      if (blob.size < 1000) {
+        setStatus('failed', 'Nothing recorded', 'the recording was empty; try again');
+        return;
+      }
+      setStatus('reading', 'Reading the note',
+        'recorded ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') +
+        ', ' + Math.round(blob.size / 1024) + ' KB');
+      send(blob, false);
+    }, 120);
   });
-  recorder.start();
+  // A chunk every half second, so a long note never depends on one buffer at the end.
+  recorder.start(500);
   recordBtn.textContent = 'Stop and send';
   const started = Date.now();
   setStatus('recording', 'Recording', 'tap stop when you are done');
@@ -726,6 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                     subject=answer["goal"]["subject"],
                     reason=answer["goal"]["reason"],
                     months=list(answer["goal"]["months"]),
+                    points=list(answer["goal"]["points"]),
                 ),
                 "state": answer["state"],
                 "call_state": CallState(goal=answer["goal"]["sentence"]),

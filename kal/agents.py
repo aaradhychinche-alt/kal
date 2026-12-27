@@ -47,7 +47,7 @@ AGENT_LANGUAGE_NAMES = (
 
 # The variables the committed agent reads. The instruction lives in the
 # dashboard, so these names are the contract between Kal and that instruction.
-GOAL_VARIABLES = ("goal_action", "goal_subject", "goal_reason", "goal_months", "goal_sentence")
+GOAL_VARIABLES = ("goal_action", "goal_subject", "goal_reason", "goal_months", "goal_sentence", "goal_points")
 
 # Whatever the agent's instruction is told to collect at the end of the call, the
 # reference number is the one thing the person asked for.
@@ -151,6 +151,7 @@ def goal_variables(goal):
         "goal_reason": goal.reason,
         "goal_months": ", ".join(goal.months),
         "goal_sentence": goal.sentence(),
+        "goal_points": "; ".join(goal.points),
     }
 
 

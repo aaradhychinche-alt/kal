@@ -36,13 +36,20 @@ SEPARATORS = [" because ", ",", ";", " but ", " and ", ".", "?", "!"]
 
 @dataclass
 class Goal:
-    """What Kal is trying to get out of the call."""
+    """What Kal is trying to get out of the call.
+
+    The four named fields are what the call needs to be shaped. `points` is
+    everything else the person actually said, one short line each, because a note
+    that mentions a wrong January bill and a charge above the plan is not the same
+    call as one that only asks for a cancellation.
+    """
 
     action: str
     subject: str
     reason: str
     months: List[str] = field(default_factory=list)
     raw: str = ""
+    points: List[str] = field(default_factory=list)
 
     def as_dict(self):
         return {
@@ -50,6 +57,7 @@ class Goal:
             "subject": self.subject,
             "reason": self.reason,
             "months": self.months,
+            "points": self.points,
             "raw": self.raw,
         }
 
@@ -80,7 +88,20 @@ class Goal:
             parts.append("Because: " + self.reason)
         if self.months:
             parts.append("Months: " + ", ".join(self.months))
+        if self.points:
+            parts.append("Points: " + " / ".join(self.points))
         return " | ".join(parts)
+
+    def brief(self):
+        """Everything Kal is calling about, for the model that runs the call.
+
+        The sentence alone is the shape of the call; the points are the case. Both
+        go to the model, so nothing the person said is left out of the argument.
+        """
+        line = self.sentence()
+        if self.points:
+            line += " Points to raise: " + "; ".join(self.points) + "."
+        return line
 
 
 def find_action(text):

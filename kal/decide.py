@@ -82,13 +82,21 @@ class Decision:
     raw: dict = field(default_factory=dict)
 
     @property
+    def wants_something(self):
+        """True when the best action beats "nothing is being asked for".
+
+        Two nearby actions can split the vote, refund and dispute over the same wrong
+        bill for instance, and that split says nothing about whether the person wants
+        something done. What matters is that an action beats doing nothing.
+        """
+        if self.action in ("", NONE):
+            return False
+        return self.action_probability > self.probabilities.get(NONE, 0.0)
+
+    @property
     def wants_call(self):
-        """True when Prism thinks this is a call request with a usable action."""
-        return (
-            self.callable_probability >= CALL_AT
-            and self.action not in ("", NONE)
-            and self.action_probability >= CALL_AT
-        )
+        """True when Prism thinks this is a call request that asks for something."""
+        return self.callable_probability >= CALL_AT and self.wants_something
 
     @property
     def verdict(self):
@@ -99,7 +107,11 @@ class Decision:
         """
         if not self.wants_call:
             return "no call"
-        if self.callable_probability >= SURE_AT and self.action_probability >= SURE_AT:
+        # Sure it is a call, and enough of an idea what it wants to argue it. The
+        # action only names the intent; the call carries every point either way, so
+        # a split between two nearby actions (refund and dispute both mean billing)
+        # does not need to stop the call.
+        if self.callable_probability >= SURE_AT and self.wants_something:
             return "call"
         return "ask"
 
@@ -116,11 +128,19 @@ class Decision:
         )
 
 
+STATE_PREFIX = "A person left this note for an assistant that makes phone calls.\nNote: "
+
+
 def build_payload(note):
-    """The request Prism gets: one state, two typed questions, nothing to parse."""
+    """The request Prism gets: one state, two typed questions, nothing to parse.
+
+    The state says what the note is for, because a note read cold ("my broadband is
+    not working, the bill is wrong, I live in Pune") reads like a complaint rather
+    than a request, and the question Prism is being asked is whether it is one.
+    """
     return {
         "model": PRISM_MODEL,
-        "state": (note or "").strip(),
+        "state": STATE_PREFIX + (note or "").strip(),
         "questions": {
             "callable": {
                 "type": "noul",
