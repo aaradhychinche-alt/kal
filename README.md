@@ -32,10 +32,11 @@ dialling needs a phone number, which is the one thing still missing; see
 - `kal/clone.py` is the optional cloned voice for the reminder: create a saved voice from a short clip, speak with it, delete it.
 - `kal/reminder.py` composes the line Kal says back: translated if needed, spoken in the language that was asked for.
 - `kal/agents.py` places the call through Sarvam Voice Agents and reads back what happened: outcome, transcript, reference number.
+- `kal/ivr.py` reads the menu the machine says, decides which key reaches a person for this request, and knows when to press nothing, zero out, or stop and say what the menu wanted.
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
-- `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision and the Voice Agents call, including the error paths.
+- `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-170 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+207 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -188,6 +189,65 @@ Vobiz or SIP account, or a number rented from Sarvam, which needs KYC. Until one
 those exists the honest answer is that Kal can plan the call and cannot place it, and
 that is what the CLI says instead of pretending.
 
+## The machine that answers first
+
+A call starts with a robot. "For existing customer press 1, for new home connection
+press 2" and a person gets through by knowing what they want and guessing which door
+leads to it. Kal has to do that from the words alone, and it has to know when the
+right move is to press nothing.
+
+Three pieces, kept apart so each can be tested on its own:
+
+- `parse_menu()` reads what came down the line into keys and what each one is for.
+  It reads "press 1", "1 dabaiye", "कुंजी 1 दबाएं", "1. Bill payment" and a language
+  menu, and it never invents a key that was not said.
+- `choose()` picks the key. It is a choice among the keys the menu actually offered,
+  which is what Sarvam Prism is for: the menu and the goal go in as the state, the
+  offered keys as the options, and a `hold` option for "none of these". A language
+  menu is answered from the note's language without asking a model at all. If Prism
+  is unreachable, the words on the menu decide, and the answer says so.
+- `IvrSession` is the policy across a call, and it remembers what was pressed. A hold
+  recording is waited out. A machine asking for an account number Kal does not have
+  gets the operator key. A menu that comes round a second time gets the operator key
+  if it has one, and a stop if it does not. Four presses and it stops.
+
+`review_call()` runs a finished call's transcript through the same component, which
+is how a call that died in the IVR gets explained: which menu it stopped at, and what
+that menu wanted.
+
+```bash
+python3 -m kal "cancel my broadband, the router keeps dying, I am not paying for January" --ivr menu.txt
+python3 -m kal "cancel my broadband" --ivr call.json    # a webhook payload: reports how the IVR went
+```
+
+**Run against the real Prism, on transcribed menus.** These are the moves it made on
+27 December 2026, through the CLI and the session, with no stand-ins:
+
+| The machine said | Kal |
+| --- | --- |
+| ACT level 1: existing customer 1, new home connection 2, office or enterprise 3 | press 1, "existing customer", 96% |
+| ACT level 2: broadband 1, cable or digital TV 2 | press 1, "Broadband", 96% |
+| ACT level 3: Karnataka 1, Telangana 2, Tamil Nadu 3, and so on | give up: nothing on that menu fits and there is no key to a person |
+| "Hindi ke liye 1 dabaiye. English ke liye 2 dabaiye." with a Hindi note | press 1, from the note's language, no model asked |
+| "Please enter your 10 digit mobile number registered with us." | press 0: it wants a number Kal does not have |
+| "Your call is important to us. Please stay on the line." | wait: no keys, so hold |
+
+That third row is the honest one and the useful one. The region menu has six doors
+and none of them is right for a caller whose city the note never mentioned, so Kal
+stops instead of picking a state at random. A call that needs that menu needs the
+region in the request first.
+
+**What has not been tested.** Kal has never heard a live IVR. The menus above are
+transcribed from a published listing of ACT Fibernet's helpline
+(https://www.indiacustomercare.com/act-fibernet-customer-care-numbers, a third-party
+page, not a recording) and from the shapes Indian call centre menus come in. The
+decision logic is tested against those fixtures and against the real model; the
+pressing is not tested at all, because a key press needs a phone line. The Voice
+Agents agent presses its own keys during a real call, so this component is the
+decision layer for the loop Kal drives itself, and the operator keys it would use are
+passed into the live call as `ivr_operator_keys` so the two paths cannot disagree
+about how to reach a person.
+
 ## Languages
 
 A call goes through three Sarvam models, and they do not cover the same languages:
@@ -327,6 +387,7 @@ kal/
   cli.py        argument parsing and output
   clone.py      optional cloned voice for the reminder
   dialogue.py   the 105B: what Kal says first, and what to say next
+  ivr.py        the menu the machine says, and which key to press
   decide.py     Prism: is this note a call at all, and what does it want?
   config.py     environment settings, both Sarvam keys
   goal.py       spoken request -> call goal
@@ -340,6 +401,7 @@ kal/
 agent.md        the voice agent's instruction, committed in the dashboard
 tests/
   test_agents.py
+  test_ivr.py
   test_clone.py
   test_decide.py
   test_goal.py
@@ -357,7 +419,7 @@ tests/
 - A Voice Agents workspace with a number behind it, so the call in `kal/agents.py` is one env file away from real.
 - One real call to a real call centre, with the webhook landing in `apply_report()` and the reference number coming back.
 - Run one real voice note through Saaras and keep the transcript as a fixture, one per language.
-- The IVR loop: `next_move()` with the menu text as the transcript, so Kal can pick the key itself when it is not going through Voice Agents.
+- One live IVR, so the menus stop being transcriptions and start being recordings.
 - A live link that shows one real call end to end.
 
 ## License
