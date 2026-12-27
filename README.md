@@ -39,21 +39,21 @@ dialling needs a phone number, which is the one thing still missing; see
 
 ## Sarvam products
 
-Seven products are wired in. Each one is there because a step of the call needs it, not to tick a list.
+Nine Sarvam products are wired in, and the table says which of them have been proven with a real call. Eight have. Voice Agents is wired to the real endpoint but cannot dial until there is a phone number behind it, so it is marked as wired and not as tested. Each one is there because a step of the call needs it, not to tick a list.
 
-| Product | Endpoint | What Kal does with it | Live-tested |
+| Product | Endpoint | What Kal does with it | Proven |
 | --- | --- | --- | --- |
-| Saaras | `POST /speech-to-text` | hears the voice note, and detects its language | yes, all eleven languages |
-| Sarvam 105B | `POST /v1/chat/completions` | writes the first line Kal says on the call, in the caller's language | yes, live on a Hinglish note and an English one |
-| Bulbul | `POST /text-to-speech` | speaks the reminder in the language it was asked for | yes, all eleven languages |
-| Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | yes, Hindi to Tamil and English to Odia |
-| Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | yes, Roman Hindi and Roman Tamil |
-| Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | yes, one photographed list, three chores |
-| Sarvam Prism | `POST /v2/systemone` | decides whether a note needs a call at all, and what it wants done | yes, six notes, both verdicts |
-| Voice Agents | `POST /outbounds/.../outbounds` | makes the call: IVR, the human, the reference number | no, needs a phone number |
-| Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | yes, created, spoken with, deleted |
+| Saaras | `POST /speech-to-text` | hears the voice note, and detects its language | live, all eleven languages |
+| Sarvam 105B | `POST /v1/chat/completions` | writes the first line Kal says on the call, in the caller's language | live, a Hinglish note and an English one |
+| Bulbul | `POST /text-to-speech` | speaks the reminder in the language it was asked for | live, all eleven languages |
+| Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | live, Hindi to Tamil and English to Odia |
+| Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | live, Roman Hindi and Roman Tamil |
+| Sarvam Vision | `POST /doc-ai/v1/job/extract` | reads a photo of a handwritten list into chores | live, one photographed list of three chores |
+| Sarvam Prism | `POST /v2/systemone` | decides whether a note needs a call at all, and what it wants done | live, six notes, both verdicts |
+| Voice Agents | `POST /outbounds/.../outbounds` | makes the call: IVR, the human, the reference number | wired, not tested: cannot dial without a phone number |
+| Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | live, created, spoken with, deleted |
 
-One row still says no, on purpose. Voice Agents is wired to the documented endpoint
+One row is not proven, on purpose. Voice Agents is wired to the documented endpoint
 with the goal as the agent's variables, and it cannot dial until there is a phone
 number behind it, so the README counts it as wired and not as done.
 
