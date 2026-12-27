@@ -367,3 +367,94 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhotoTests(unittest.TestCase):
+    """A photo of a handwritten list, read into tasks on the page."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        web.GUARD = web.Guard(max_runs=3, window=600)
+
+    def _post(self, body, content_type="image/jpeg"):
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/api/photo" % self.port, data=body, method="POST"
+        )
+        request.add_header("Content-Type", content_type)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+    def _reading(self):
+        return web.read_tasks.__globals__["Reading"](
+            tasks=[
+                web.read_tasks.__globals__["DocumentTask"](
+                    action="cancel", subject="broadband", reason="router keeps dying", when="January"
+                ),
+                web.read_tasks.__globals__["DocumentTask"](
+                    action="refund", subject="electricity bill", reason="charged twice", when=""
+                ),
+            ],
+            job_id="job-1",
+            status="completed",
+            pages=1,
+        )
+
+    def test_a_photo_comes_back_as_tasks(self):
+        with mock.patch.object(web, "read_photo", return_value=self._reading()):
+            status, body = self._post(b"x" * 2000)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["tasks"]), 2)
+        self.assertEqual(body["tasks"][0]["action"], "cancel")
+        self.assertEqual(body["tasks"][0]["when"], "January")
+        self.assertEqual(body["pages"], 1)
+
+    def test_the_page_offers_the_photo_and_posts_it_to_the_photo_route(self):
+        with urllib.request.urlopen("http://127.0.0.1:%d/" % self.port, timeout=10) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn("Or send a photo of a handwritten list", page)
+        self.assertIn("/api/photo", page)
+
+    def test_a_file_that_is_not_a_photo_is_refused(self):
+        status, body = self._post(b"x" * 2000, content_type="audio/webm")
+        self.assertEqual(status, 415)
+        self.assertIn("jpeg", body["error"])
+
+    def test_a_huge_photo_is_refused_before_it_is_read(self):
+        status, body = self._post(b"x" * (web.MAX_PHOTO_BYTES + 1))
+        self.assertEqual(status, 413)
+        self.assertIn("8 MB", body["error"])
+
+    def test_an_empty_file_is_refused(self):
+        status, body = self._post(b"")
+        self.assertEqual(status, 400)
+
+    def test_a_vision_failure_says_so_and_keeps_the_page(self):
+        def broken(path):
+            raise web.VisionError("Sarvam Vision could not read the page: too blurry (failed)")
+
+        with mock.patch.object(web, "read_photo", side_effect=broken):
+            status, body = self._post(b"x" * 2000)
+        self.assertEqual(status, 200)
+        self.assertIn("could not read that page", body["error"])
+
+    def test_the_fourth_photo_in_the_window_is_refused(self):
+        with mock.patch.object(web, "read_photo", return_value=self._reading()):
+            for _ in range(3):
+                status, _ = self._post(b"x" * 2000)
+                self.assertEqual(status, 200)
+            status, body = self._post(b"x" * 2000)
+        self.assertEqual(status, 429)
+        self.assertIn("three reads", body["error"])
