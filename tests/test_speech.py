@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from kal.config import ConfigError
-from kal.speech import SpeechError, Transcription, transcribe
+from kal.speech import SpeechError, Transcription, transcribe, trim_repeated_opening
 
 
 def fake_transport(status, payload):
@@ -86,3 +86,45 @@ class TranscribeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepeatedOpeningTests(unittest.TestCase):
+    """A recording that runs past its audio comes back with the first words again."""
+
+    NOTE = ("Mera broadband kaam nahi kar raha router baar baar band ho jaata hai roz subah "
+            "reset karna padta hai January ka bill bhi galat aaya hai Main Pune mein rehta hoon "
+            "Mujhe yeh connection cancel karna hai Please mera account band kar dijiye")
+
+    def test_the_looped_tail_is_cut_where_it_starts(self):
+        text = self.NOTE + " Mera broadband kaam nahi kar raha router"
+        self.assertEqual(trim_repeated_opening(text), self.NOTE)
+
+    def test_a_note_without_a_repeat_is_left_alone(self):
+        self.assertEqual(trim_repeated_opening(self.NOTE), self.NOTE)
+
+    def test_a_short_note_is_left_alone(self):
+        text = "kal subah 7 baje"
+        self.assertEqual(trim_repeated_opening(text), text)
+
+    def test_a_few_words_that_happen_to_match_are_left_alone(self):
+        text = "Mera bill galat aaya hai January mein, please mera bill dekho"
+        self.assertEqual(trim_repeated_opening(text), text)
+
+    def test_the_repeat_is_cut_from_the_native_script_too(self):
+        native = "मेरा ब्रॉडबैंड काम नहीं कर रहा, राउटर बंद हो जाता है, बिल गलत आया है, मेरा ब्रॉडबैंड काम नहीं कर रहा"
+        self.assertEqual(trim_repeated_opening(native),
+                         "मेरा ब्रॉडबैंड काम नहीं कर रहा, राउटर बंद हो जाता है, बिल गलत आया है")
+
+    def test_the_pipeline_never_sees_the_repeat(self):
+        """The cut happens in the transcription, before the goal and the points read it."""
+        transport = fake_transport(200, {"transcript": self.NOTE + " Mera broadband kaam nahi kar raha router",
+                                         "language_code": "hi-IN"})
+        result = transcribe(self.audio_path(), api_key="k", transport=transport)
+        self.assertEqual(result.text, self.NOTE)
+
+    def audio_path(self):
+        handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        handle.write(b"RIFFfakewavdata")
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
