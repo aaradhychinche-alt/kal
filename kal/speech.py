@@ -15,7 +15,6 @@ reminder Kal speaks back, so it is kept on the transcription instead of thrown a
 import json
 import mimetypes
 import os
-import re
 import urllib.error
 import urllib.request
 import uuid
@@ -26,42 +25,6 @@ from .config import sarvam_api_key
 SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
 SARVAM_STT_MODEL = "saaras:v3"
 KEY_HEADER = "api-subscription-key"
-
-_WORD = re.compile(r"\S+")
-_EDGE = " \t\n\r,.;:!?-\u0964\u0965"
-
-
-def _word(word):
-    """A word with its punctuation and case flattened, for comparing repeats."""
-    return word.strip(_EDGE).lower()
-
-
-def trim_repeated_opening(text, min_words=4, max_words=40):
-    """Drop a tail that repeats the opening of the same transcript.
-
-    A recording that runs past the end of its audio, or a phone line that loops its
-    first second, comes back with the first few words spoken again at the end. The
-    repeat is not new information, but it lands in the goal and in the list of what
-    Kal heard as if the person had said it twice, so it is cut where it starts.
-
-    Only a tail that matches the opening word for word is removed, and only when at
-    least min_words words repeat, so a note that happens to end the way it began in
-    one or two words is left alone.
-    """
-    if not text:
-        return text
-    tokens = list(_WORD.finditer(text))
-    words = [_word(token.group()) for token in tokens]
-    count = len(words)
-    if count < min_words * 2:
-        return text
-    for size in range(min(count // 2, max_words), min_words - 1, -1):
-        if words[-size:] == words[:size]:
-            trimmed = text[: tokens[count - size].start()].rstrip(_EDGE)
-            if trimmed:
-                return trimmed
-    return text
-
 
 class SpeechError(RuntimeError):
     """Speech to text failed, with a message worth showing a person."""
@@ -184,7 +147,7 @@ def transcribe(
 
     text = payload.get("transcript") or payload.get("text") or ""
     return Transcription(
-        text=trim_repeated_opening(text),
+        text=text,
         language=payload.get("language_code") or payload.get("language") or "",
         language_probability=_probability(payload),
         request_id=payload.get("request_id") or "",
