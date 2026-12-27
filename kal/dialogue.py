@@ -13,6 +13,13 @@ whatever language it is asked in and an Indian-language call should not drift in
 English halfway through. The 105B model covers the same ten Indian languages as
 Bulbul, so a note in a language outside that set is answered in the fallback
 language and the call report says so.
+
+Where it sits in a call: `opening_line()` asks the model for the first thing Kal
+says when someone picks up. That line is not a template. It is the goal, said the
+way a person would say it, in the language the note was left in, and it goes to the
+voice agent as the call's opening message, so the first thing the other side hears
+was written by the 105B and not by string formatting. `next_move()` is the same
+call with the transcript so far, which is what an IVR loop uses once there is one.
 """
 
 import json
@@ -25,8 +32,20 @@ from .config import sarvam_api_key
 from .state import Speaker
 
 SARVAM_CHAT_URL = "https://api.sarvam.ai/v1/chat/completions"
-SARVAM_CHAT_MODEL = "sarvam-105b"
+
+# The conversational variant of the 105B is the one a phone line wants: it is
+# post-trained for real-time dialogue and runs with reasoning off, so a turn comes
+# back in a second instead of a thinking trace. The reasoning variant is kept for
+# the moments a call needs thinking rather than talking, and it is told to skip the
+# trace, because nobody on a phone waits while a model deliberates.
+SARVAM_CHAT_MODEL = "sarvam-105b-conversations"
+SARVAM_CHAT_MODEL_THINKING = "sarvam-105b"
 KEY_HEADER = "api-subscription-key"
+
+# Sarvam's introductory 105B pricing, per million tokens, from
+# https://www.sarvam.ai/pricing. Only used to report what a call cost.
+INR_PER_MILLION_INPUT = 10.0
+INR_PER_MILLION_OUTPUT = 25.0
 
 SYSTEM_PROMPT = (
     "You are Kal, an assistant making a phone call on someone else's behalf in India. "
@@ -50,10 +69,19 @@ class Reply:
     text: str
     language: str = ""
     request_id: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
     raw: dict = field(default_factory=dict)
 
     def is_empty(self):
         return not self.text.strip()
+
+    def cost_inr(self):
+        """What this one turn cost, at Sarvam's published 105B prices."""
+        return (
+            self.input_tokens * INR_PER_MILLION_INPUT / 1000000.0
+            + self.output_tokens * INR_PER_MILLION_OUTPUT / 1000000.0
+        )
 
 
 def _urllib_transport(url, headers, body, content_type, timeout):
@@ -86,6 +114,17 @@ def build_messages(goal, state=None, language=None):
         brief += "\nYou are calling: %s" % state.target
     messages.append({"role": "system", "content": brief})
 
+    if not language:
+        # Nothing told Kal which language to speak, so the note decides: the model
+        # reads the note and answers in it, in that language's own script rather
+        # than in Roman letters, because the voice has to say it out loud.
+        messages.append({
+            "role": "system",
+            "content": "Speak the language the request above is written in, and write it in that "
+                       "language's own script, not in Roman letters. If the request is in English, "
+                       "speak English.",
+        })
+
     if language:
         speaking, fell_back = languages.answer_language(language)
         instruction = "The other side speaks %s. Say your next line in %s, written in its own script, not in English and not romanised." % (
@@ -116,6 +155,7 @@ def next_move(
     transport=None,
     timeout=60,
     language=None,
+    max_tokens=200,
 ):
     """Ask the 105B model what Kal should say next, in the caller's language."""
     key = api_key or sarvam_api_key()
@@ -124,8 +164,11 @@ def next_move(
         "model": model,
         "messages": build_messages(goal, state, language),
         "temperature": 0.3,
-        "max_tokens": 120,
+        "max_tokens": max_tokens,
     }
+    if model == SARVAM_CHAT_MODEL_THINKING:
+        # null, not "low": a reasoning trace on a live call is dead air.
+        payload["reasoning_effort"] = None
     body = json.dumps(payload).encode("utf-8")
     send = transport or _urllib_transport
 
@@ -149,14 +192,57 @@ def next_move(
         )
 
     try:
-        choice = answer["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
+        first = answer["choices"][0]
+        choice = (first.get("message") or {}).get("content")
+    except (KeyError, IndexError, TypeError, AttributeError):
         raise DialogueError("Sarvam 105B answered without a message: %r" % (answer,))
 
+    if not (choice or "").strip():
+        raise DialogueError(
+            "Sarvam 105B answered with no words (finish_reason %s). A reasoning model that "
+            "spends its whole budget thinking does this, which is why the call path asks for "
+            "the conversations model." % first.get("finish_reason")
+        )
+
+    usage = answer.get("usage") or {}
     speaking, _ = languages.answer_language(language) if language else (None, False)
     return Reply(
         text=(choice or "").strip(),
         language=speaking.code if speaking else "",
         request_id=answer.get("request_id", ""),
+        input_tokens=int(usage.get("prompt_tokens") or 0),
+        output_tokens=int(usage.get("completion_tokens") or 0),
         raw=answer,
     )
+
+
+def spoken_line(text):
+    """One utterance, the way it would be said out loud.
+
+    The model is asked for a single line and usually gives one. When it wraps the
+    line in quotes or adds a second sentence on a new line, that is not something
+    the voice should read out, so it is trimmed here rather than on the phone.
+    """
+    line = (text or "").strip()
+    for quote in ('"', "'", "\u201c", "\u2018"):
+        if line.startswith(quote):
+            line = line[1:]
+    for quote in ('"', "'", "\u201d", "\u2019"):
+        if line.endswith(quote):
+            line = line[:-1]
+    line = line.split("\n")[0].strip()
+    return line.strip()
+
+
+def opening_line(goal, language=None, api_key=None, transport=None, timeout=60):
+    """The first thing Kal says when the call is answered, in the caller's language."""
+    reply = next_move(
+        goal,
+        state=None,
+        language=language,
+        api_key=api_key,
+        transport=transport,
+        timeout=timeout,
+    )
+    reply.text = spoken_line(reply.text)
+    return reply

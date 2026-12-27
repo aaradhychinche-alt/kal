@@ -20,6 +20,7 @@ from . import languages, transliterate
 from .agents import CallError, place_call
 from .config import ConfigError, sarvam_api_key
 from .decide import DecisionError, decide, sharpen
+from .dialogue import DialogueError, opening_line
 from .goal import Goal, is_actionable, parse_goal
 from .reminder import speak_reminder
 from .speech import SpeechError, transcribe
@@ -68,6 +69,11 @@ def build_parser():
         "--decide",
         action="store_true",
         help="ask Sarvam Prism whether this note needs a call at all, and what it wants done",
+    )
+    parser.add_argument(
+        "--opening",
+        action="store_true",
+        help="say the first line Kal speaks on the call, written by the 105B in the note's language",
     )
     parser.add_argument(
         "--call",
@@ -167,6 +173,29 @@ def main(argv=None):
             return 2
         print("Sarvam key: present")
 
+    if args.opening:
+        if not is_actionable(goal):
+            print("No opening line: the goal is not clear enough to say out loud.", file=sys.stderr)
+            return 1
+        try:
+            reply = opening_line(goal, language=asked or None)
+        except (ConfigError, DialogueError) as error:
+            print("Could not write the opening line: " + str(error), file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps({
+                "opening": reply.text,
+                "language": reply.language or (asked or ""),
+                "input_tokens": reply.input_tokens,
+                "output_tokens": reply.output_tokens,
+                "cost_inr": round(reply.cost_inr(), 6),
+            }, indent=2, ensure_ascii=False))
+        else:
+            where = languages.describe(reply.language) if reply.language else "the note's own language"
+            print("Kal opens with, in %s: %s" % (where, reply.text))
+            print("105B: %d in, %d out tokens, Rs %.5f"
+                  % (reply.input_tokens, reply.output_tokens, reply.cost_inr()))
+
     if args.call:
         if not args.to:
             parser.error("--call needs --to with the number to dial")
@@ -179,8 +208,20 @@ def main(argv=None):
         if not is_actionable(goal):
             print("Not calling: the goal needs an action and a subject first.", file=sys.stderr)
             return 1
+        opening = ""
         try:
-            attempt = place_call(goal, args.to, language=asked or None)
+            opening = opening_line(goal, language=asked or None).text
+            print("Kal opens with: " + opening)
+        except (ConfigError, DialogueError) as error:
+            print(
+                "No opening line from the 105B (%s); the call will use the goal sentence instead."
+                % error,
+                file=sys.stderr,
+            )
+        try:
+            attempt = place_call(
+                goal, args.to, language=asked or None, opening_line=opening or None
+            )
         except (ConfigError, CallError) as error:
             sys.stdout.flush()
             print("Could not place the call:", file=sys.stderr)
