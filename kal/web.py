@@ -1,197 +1,155 @@
-"""A small local page for Kal: one button, one voice note, the real Sarvam calls.
+"""A page that records a real voice note and shows what Kal understood.
 
     export SARVAM_API_KEY=...
     python3 -m kal.web
     open http://127.0.0.1:8000
 
-The page posts to /api/run, which sends the sample voice note to Saaras twice:
-once for the Hindi words and once for the English, then hands the English to the
-same goal parser the CLI uses. Nothing here is stubbed; without a key the page
-shows the same plain error the CLI prints.
+The microphone is real. The button opens it with getUserMedia, records with
+MediaRecorder, and posts the audio to /api/run, which is the same pipeline the CLI
+runs: Saaras hears the note twice (once in its own words, once in English), Prism
+decides whether it needs a call at all, and the goal parser turns it into an
+action, a subject and a reason. Nothing on this page is a recording of a previous
+run; the sample is offered as a separate button and says so on the tin.
+
+The page has one status line, because the question a stranger has is "what
+happened?". It moves through recording, reading, and then one of:
+
+    Ready to call      the goal is complete and Prism says it is a call
+    Needs one more detail   something is missing, or Prism is not sure
+    Not a call         Prism read it as a note, a question or a reminder
+    Calling            a call was placed and is running
+    Call completed     the call came back, with what was agreed and the reference
+    Could not call     the call was refused, with the reason
+
+Cost guard: the page spends Sarvam credits on every note (two speech calls and a
+Prism decision), so it is capped. Audio over 2 MB is refused before anything is
+sent, only three notes are accepted per ten minutes per address, and the sample is
+a file on disk rather than a fresh text-to-speech call each time.
 """
 
 import json
 import os
+import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 from . import languages
-from .config import ConfigError, sarvam_api_key
-from .goal import is_actionable, parse_goal
+from .agents import CallError, apply_report, e164, place_call, read_report
+from .config import ConfigError, missing_voice_settings, sarvam_api_key
+from .decide import DecisionError, decide, sharpen
+from .goal import Goal, is_actionable, parse_goal
 from .speech import SpeechError, transcribe
-from .voice import VoiceError, speak
+from .state import CallState
 
-SAMPLE = "मेरा ब्रॉडबैंड कैंसिल करो, राउटर रोज़ बंद हो जाता है, मैं जनवरी का पैसा नहीं दूँगा।"
-SAMPLE_AUDIO = os.environ.get("KAL_SAMPLE_AUDIO", "/tmp/kal-sample.wav")
 HOST = os.environ.get("KAL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KAL_PORT", "8000"))
 
-PAGE = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kal</title>
-<style>
-  :root { --ink: #eef2f7; --muted: #94a0af; --accent: #6fe39a; --line: #262e3a; --card: #11151c; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #0b0e13; color: var(--ink);
-         font: 17px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 520px; margin: 0 auto; padding: 28px 22px 48px; }
-  .mark { font-weight: 700; font-size: 20px; letter-spacing: .01em; }
-  .rule { height: 1px; background: var(--line); margin: 14px 0 34px; }
-  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 10px; letter-spacing: -.01em; }
-  .sub { color: var(--muted); margin: 0 0 30px; }
-  button { width: 100%; border: 0; border-radius: 14px; padding: 18px 20px;
-           font: 600 18px/1 inherit; color: #0a1410; background: var(--accent); cursor: pointer; }
-  button:disabled { opacity: .55; cursor: default; }
-  .state { display: flex; align-items: center; gap: 10px; height: 26px; margin: 22px 0 4px;
-           color: var(--muted); font-size: 15px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); opacity: 0; }
-  .state.on .dot { opacity: 1; animation: pulse 1s ease-in-out infinite; }
-  @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
-  .lines { margin: 8px 0 0; }
-  .line { padding: 12px 0; border-bottom: 1px solid var(--line); opacity: 0; transition: opacity .18s ease; }
-  .line.on { opacity: 1; }
-  .hi { font-size: 21px; }
-  .en { color: var(--muted); font-size: 15px; margin-top: 4px; }
-  .card { margin-top: 26px; background: var(--card); border: 1px solid var(--line);
-          border-radius: 16px; padding: 20px; opacity: 0; transition: opacity .2s ease; }
-  .card.on { opacity: 1; }
-  .label { color: var(--muted); font-size: 13px; text-transform: lowercase; }
-  .row { display: flex; justify-content: space-between; gap: 18px; padding: 9px 0; font-size: 16px; }
-  .row + .row { border-top: 1px solid var(--line); }
-  .row span:first-child { color: var(--muted); }
-  .row span:last-child { text-align: right; }
-  .ready { display: inline-block; margin-top: 16px; background: var(--accent); color: #0a1410;
-           font-weight: 700; font-size: 14px; padding: 9px 16px; border-radius: 999px; }
-  .err { margin-top: 22px; color: #ff9b8a; font-size: 15px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="mark">Kal</div>
-  <div class="rule"></div>
-  <h1>The call you keep avoiding.</h1>
-  <p class="sub">Leave one voice note. Kal works out what you want before it dials.</p>
-  <button id="go">Record your complaint</button>
-  <div class="state" id="state"><span class="dot"></span><span id="stateText"></span></div>
-  <div class="lines" id="lines"></div>
-  <div class="card" id="card"></div>
-  <div class="err" id="err"></div>
-</div>
-<script>
-const go = document.getElementById('go');
-const state = document.getElementById('state');
-const stateText = document.getElementById('stateText');
-const linesEl = document.getElementById('lines');
-const card = document.getElementById('card');
-const err = document.getElementById('err');
+# What the microphone may send, and how often. A twenty second note is about a
+# hundred kilobytes of Opus, so 2 MB is generous and still a hard stop.
+MAX_AUDIO_BYTES = 2 * 1024 * 1024
+MAX_RUNS_PER_WINDOW = 3
+WINDOW_SECONDS = 600
 
-function line(hi, en) {
-  const el = document.createElement('div');
-  el.className = 'line';
-  el.innerHTML = '<div class="hi"></div><div class="en"></div>';
-  el.firstChild.textContent = hi;
-  el.lastChild.textContent = en;
-  linesEl.appendChild(el);
-  requestAnimationFrame(() => el.classList.add('on'));
+AUDIO_TYPES = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mp4": "m4a",
+    "audio/mpeg": "mp3",
 }
 
-function goalCard(goal) {
-  const rows = [
-    ['action', goal.action || 'unclear'],
-    ['about', goal.subject || 'unclear'],
-    ['because', goal.reason || 'not said'],
-    ['month', (goal.months || []).join(', ') || 'none'],
-  ];
-  card.innerHTML = '<div class="label">understood</div>' +
-    rows.map(([k, v]) => '<div class="row"><span>' + k + '</span><span></span></div>').join('') +
-    (goal.ready ? '<div class="ready">ready to call</div>' : '<div class="err">not enough to call yet</div>');
-  const cells = card.querySelectorAll('.row span:last-child');
-  rows.forEach(([, v], i) => { cells[i].textContent = v; });
-  requestAnimationFrame(() => card.classList.add('on'));
+SAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample-note.wav")
+
+# The one line a stranger reads to know what happened.
+STATE_LABELS = {
+    "ready": "Ready to call",
+    "needs-detail": "Needs one more detail",
+    "not-a-call": "Not a call",
+    "calling": "Calling",
+    "completed": "Call completed",
+    "failed": "Could not call",
 }
 
-go.addEventListener('click', async () => {
-  go.disabled = true;
-  err.textContent = '';
-  stateText.textContent = 'listening';
-  state.classList.add('on');
-  const started = fetch('/api/run', { method: 'POST' });
-  const audio = new Audio('/audio.wav');
-  try {
-    await audio.play();
-    await new Promise((done) => { audio.onended = done; audio.onerror = done; });
-  } catch (e) {
-    stateText.textContent = 'no audio file to play';
-  }
-  stateText.textContent = 'reading it back';
-  let data;
-  try {
-    const res = await started;
-    data = await res.json();
-  } catch (e) {
-    state.classList.remove('on');
-    err.textContent = 'Sarvam did not answer: ' + e;
-    go.disabled = false;
-    return;
-  }
-  if (data.error) {
-    state.classList.remove('on');
-    err.textContent = data.error;
-    go.disabled = false;
-    return;
-  }
-  state.classList.remove('on');
-  stateText.textContent = '';
-  for (const pair of data.lines) {
-    line(pair.hi, pair.en);
-    await new Promise((done) => setTimeout(done, 260));
-  }
-  goalCard(data.goal);
-});
 
-go.focus();
-</script>
-</body>
-</html>
-"""
+class Guard:
+    """The cost guard: how much audio, and how many notes per address."""
+
+    def __init__(self, max_runs=MAX_RUNS_PER_WINDOW, window=WINDOW_SECONDS):
+        self.max_runs = max_runs
+        self.window = window
+        self.runs = {}
+        self.lock = threading.Lock()
+
+    def allow(self, client, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            recent = [stamp for stamp in self.runs.get(client, []) if now - stamp < self.window]
+            if len(recent) >= self.max_runs:
+                self.runs[client] = recent
+                return False
+            recent.append(now)
+            self.runs[client] = recent
+            return True
+
+    def retry_after(self, client, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            recent = self.runs.get(client, [])
+            if not recent:
+                return 0
+            return max(0, int(self.window - (now - min(recent))))
 
 
-def sample_audio():
-    """The voice note the page plays: made once by Bulbul, then kept on disk."""
-    if os.path.exists(SAMPLE_AUDIO):
-        return SAMPLE_AUDIO
-    spoken = speak(SAMPLE)
-    return spoken.save(SAMPLE_AUDIO)
+GUARD = Guard()
+SESSIONS = {}
+SESSIONS_LOCK = threading.Lock()
 
 
-def split_lines(hindi, english):
-    """Pair the Hindi clauses with the English sentences, in order."""
-    hi_parts = [part.strip(" ।,") for part in hindi.replace("।", ",").split(",")]
-    en_parts = [part.strip(" .") for part in english.replace(".", "|").split("|")]
-    hi_parts = [part for part in hi_parts if part]
-    en_parts = [part for part in en_parts if part]
-    pairs = []
-    for index, part in enumerate(hi_parts):
-        pairs.append({"hi": part, "en": en_parts[index] if index < len(en_parts) else ""})
-    return pairs
+def state_for(goal, decision=None):
+    """The word the page shows, from what Kal knows about this note."""
+    if decision is not None and decision.verdict == "no call":
+        return "not-a-call"
+    if decision is not None and decision.verdict == "ask":
+        return "needs-detail"
+    if not is_actionable(goal):
+        return "needs-detail"
+    return "ready"
 
 
-def run_once(audio_path):
-    """Two real calls to Saaras and one parse, exactly what the CLI does."""
-    sarvam_api_key()
-    hindi = transcribe(audio_path, mode="transcribe")
-    english = transcribe(audio_path, mode="translate")
-    goal = parse_goal(english.text)
-    speaking, fell_back = languages.answer_language(hindi.language)
-    return {
-        "hindi": hindi.text,
+def read_note(audio_path, transcribe_fn=None, decide_fn=None):
+    """The whole pipeline for one note: hear it, decide about it, understand it."""
+    hear = transcribe_fn or transcribe
+    judge = decide_fn or decide
+
+    spoken = hear(audio_path, mode="transcribe")
+    english = hear(audio_path, mode="translate")
+
+    decision = None
+    decision_error = ""
+    try:
+        decision = judge(english.text or spoken.text)
+    except (ConfigError, DecisionError) as error:
+        decision_error = str(error)
+
+    goal = parse_goal(english.text or spoken.text)
+    if decision is not None:
+        goal = sharpen(goal, decision)
+
+    speaking, fell_back = languages.answer_language(spoken.language)
+    answer = {
+        "state": state_for(goal, decision),
+        "heard": {
+            "text": spoken.text,
+            "language": spoken.language,
+            "language_name": languages.describe(spoken.language),
+            "probability": spoken.language_probability,
+        },
         "english": english.text,
-        "lines": split_lines(hindi.text, english.text),
+        "lines": split_lines(spoken.text, english.text),
         "language": {
-            "heard": hindi.language,
-            "heard_name": languages.describe(hindi.language),
             "answer": speaking.code,
             "answer_name": speaking.name,
             "partial": fell_back,
@@ -201,52 +159,588 @@ def run_once(audio_path):
             "subject": goal.subject,
             "reason": goal.reason,
             "months": goal.months,
+            "sentence": goal.sentence(),
             "ready": is_actionable(goal),
         },
     }
+    if decision is not None:
+        answer["prism"] = {
+            "verdict": decision.verdict,
+            "callable": round(decision.callable_probability, 3),
+            "action": decision.action,
+            "action_probability": round(decision.action_probability, 3),
+        }
+    elif decision_error:
+        answer["prism"] = {"verdict": "", "error": decision_error}
+    return answer
+
+
+def split_lines(spoken, english):
+    """Pair the note's own clauses with the English sentences, in order.
+
+    Two models read the same audio and they do not always agree on how many
+    sentences it held, so a pairing is only shown when the counts match. When they
+    do not, the note is shown whole rather than mismatched line for line.
+    """
+    spoken_parts = [part.strip(" ।,") for part in (spoken or "").replace("।", ",").split(",")]
+    english_parts = [part.strip(" .") for part in (english or "").replace(".", "|").split("|")]
+    spoken_parts = [part for part in spoken_parts if part]
+    english_parts = [part for part in english_parts if part]
+    # The transcriber sometimes repeats the beginning of the note as a last
+    # segment. A part that only repeats the start of a line already shown is
+    # dropped rather than shown twice.
+    deduped = []
+    for part in spoken_parts:
+        key = part.lower().strip()
+        if any(key == other.lower() or other.lower().startswith(key) for other in deduped):
+            continue
+        deduped.append(part)
+    spoken_parts = deduped
+    if not spoken_parts:
+        return []
+    if abs(len(spoken_parts) - len(english_parts)) > 1:
+        # Too far apart to pair: show the note whole rather than line for line.
+        return [{"said": (spoken or "").strip(), "english": (english or "").strip()}]
+    count = min(len(spoken_parts), len(english_parts))
+    return [
+        {"said": spoken_parts[index], "english": english_parts[index]}
+        for index in range(count)
+    ]
+
+
+def start_call(session_id, to_number=""):
+    """Place the call for a ready note, or say exactly what is missing."""
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+        if session is None:
+            return 404, {"error": "that note is not on this page any more"}
+        goal = session["goal"]
+        state = session["call"]
+
+    if not (to_number or "").strip():
+        return 200, {"state": "ready", "blocked": "Tell Kal which number to ring: the company's number, in E.164."}
+    try:
+        to_number = e164(to_number)
+    except CallError as error:
+        return 200, {"state": "ready", "blocked": str(error)}
+
+    missing = missing_voice_settings()
+    if missing:
+        return 200, {
+            "state": "ready",
+            "blocked": "The call needs a phone number behind it: " + ", ".join(
+                variable for variable, _ in missing
+            ),
+            "missing": [{"variable": variable, "where": where} for variable, where in missing],
+        }
+
+    try:
+        attempt = place_call(
+            goal,
+            to_number,
+            webhook_url=session.get("webhook") or None,
+            metadata={"session": session_id},
+        )
+    except (ConfigError, CallError) as error:
+        return 200, {"state": "failed", "error": str(error)}
+
+    with SESSIONS_LOCK:
+        state.update({"state": "calling", "attempt_id": attempt.attempt_id})
+    return 200, {"state": "calling", "attempt_id": attempt.attempt_id}
+
+
+def finish_call(payload):
+    """A call came back: put it in the session and say what happened."""
+    report = read_report(payload)
+    metadata = ((payload or {}).get("webhook_config") or {}).get("metadata") or {}
+    session_id = str(metadata.get("session") or "")
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(session_id)
+        if session is not None:
+            session["call"].update({
+                "state": "completed" if report.connected else "failed",
+                "outcome": report.outcome,
+                "reference": report.reference,
+                "status": report.status,
+                "duration": report.duration,
+                "turns": len(report.transcript),
+            })
+            call_state = session.get("call_state")
+            if call_state is not None:
+                try:
+                    apply_report(call_state, report)
+                except ValueError:
+                    pass
+    return report
+
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kal</title>
+<style>
+  :root { --ink: #eef2f7; --muted: #94a0af; --accent: #6fe39a; --line: #262e3a;
+          --card: #11151c; --amber: #ffcf70; --red: #ff9b8a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0e13; color: var(--ink);
+         font: 17px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 26px 22px 48px; }
+  .mark { font-weight: 700; font-size: 20px; letter-spacing: .01em; }
+  .rule { height: 1px; background: var(--line); margin: 14px 0 28px; }
+  h1 { font-size: 30px; line-height: 1.18; margin: 0 0 10px; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  button { width: 100%; border: 0; border-radius: 14px; padding: 18px 20px;
+           font: 600 18px/1 inherit; color: #0a1410; background: var(--accent); cursor: pointer; }
+  button.quiet { background: transparent; color: var(--muted); border: 1px solid var(--line);
+                 font-weight: 500; font-size: 15px; padding: 13px 18px; margin-top: 10px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { display: flex; align-items: center; gap: 10px; margin: 22px 0 6px; min-height: 30px;
+            font-size: 17px; font-weight: 600; }
+  .status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .status[data-state="recording"] .dot { background: var(--red); animation: pulse .9s ease-in-out infinite; }
+  .status[data-state="reading"] .dot { background: var(--amber); animation: pulse 1.1s ease-in-out infinite; }
+  .status[data-state="ready"] .dot, .status[data-state="completed"] .dot { background: var(--accent); }
+  .status[data-state="needs-detail"] .dot { background: var(--amber); }
+  .status[data-state="not-a-call"] .dot { background: var(--muted); }
+  .status[data-state="failed"] .dot { background: var(--red); }
+  @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+  .why { color: var(--muted); font-size: 14px; margin: 0 0 6px; min-height: 20px; }
+  .lines { margin: 6px 0 0; }
+  .line { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .line .said { font-size: 20px; }
+  .line .en { color: var(--muted); font-size: 15px; margin-top: 4px; }
+  .card { margin-top: 22px; background: var(--card); border: 1px solid var(--line);
+          border-radius: 16px; padding: 18px; }
+  .card.hidden { display: none; }
+  .label { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+  .row { display: flex; justify-content: space-between; gap: 18px; padding: 8px 0; font-size: 16px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row span:first-child { color: var(--muted); }
+  .row span:last-child { text-align: right; }
+  .badge { display: inline-block; margin-top: 14px; border-radius: 999px; padding: 8px 15px;
+           font-size: 14px; font-weight: 700; background: var(--accent); color: #0a1410; }
+  .badge.amber { background: var(--amber); }
+  .badge.grey { background: #2a3340; color: var(--muted); }
+  .err { margin-top: 16px; color: var(--red); font-size: 15px; white-space: pre-wrap; }
+  .hint { margin-top: 8px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="mark">Kal</div>
+  <div class="rule"></div>
+  <h1>The call you keep avoiding.</h1>
+  <p class="sub">Leave one voice note. Kal works out what you want before it dials.</p>
+
+  <button id="record">Record your note</button>
+  <button id="sample" class="quiet">Or try a sample note (not your voice)</button>
+
+  <div class="status" id="status" data-state="idle"><span class="dot"></span><span id="statusText">Nothing recorded yet</span></div>
+  <p class="why" id="why"></p>
+
+  <div class="lines" id="lines"></div>
+  <div class="card hidden" id="card"></div>
+  <div id="callWrap"></div>
+  <div class="err" id="err"></div>
+</div>
+<script>
+const recordBtn = document.getElementById('record');
+const sampleBtn = document.getElementById('sample');
+const statusEl = document.getElementById('status');
+const statusText = document.getElementById('statusText');
+const whyEl = document.getElementById('why');
+const linesEl = document.getElementById('lines');
+const cardEl = document.getElementById('card');
+const callWrap = document.getElementById('callWrap');
+const errEl = document.getElementById('err');
+
+let recorder = null;
+let chunks = [];
+let timer = null;
+let sessionId = null;
+
+function setStatus(state, text, why) {
+  statusEl.dataset.state = state;
+  statusText.textContent = text;
+  whyEl.textContent = why || '';
+}
+
+function clearOutput() {
+  linesEl.innerHTML = '';
+  cardEl.className = 'card hidden';
+  cardEl.innerHTML = '';
+  callWrap.innerHTML = '';
+  errEl.textContent = '';
+}
+
+function addLine(said, english) {
+  const el = document.createElement('div');
+  el.className = 'line';
+  const a = document.createElement('div');
+  a.className = 'said';
+  a.textContent = said;
+  const b = document.createElement('div');
+  b.className = 'en';
+  b.textContent = english || '';
+  el.appendChild(a);
+  el.appendChild(b);
+  linesEl.appendChild(el);
+}
+
+function goalCard(goal, prism, isSample) {
+  const rows = [
+    ['action', goal.action || 'unclear'],
+    ['about', goal.subject || 'unclear'],
+    ['because', goal.reason || 'not said'],
+    ['month', (goal.months || []).join(', ') || 'none'],
+  ];
+  cardEl.className = 'card';
+  cardEl.innerHTML = '<div class="label">what Kal understood' + (isSample ? ' (sample note)' : '') + '</div>' +
+    rows.map(function () { return '<div class="row"><span></span><span></span></div>'; }).join('');
+  const cells = cardEl.querySelectorAll('.row');
+  rows.forEach(function (pair, i) {
+    cells[i].firstChild.textContent = pair[0];
+    cells[i].lastChild.textContent = pair[1];
+  });
+  if (prism && prism.verdict) {
+    const pct = Math.round((prism.callable || 0) * 100);
+    const badge = document.createElement('div');
+    badge.className = 'badge' + (prism.verdict === 'call' ? '' : (prism.verdict === 'ask' ? ' amber' : ' grey'));
+    badge.textContent = prism.verdict === 'call'
+      ? 'Prism: this needs a call (' + pct + '%)'
+      : (prism.verdict === 'ask' ? 'Prism: not sure, one detail missing (' + pct + '%)' : 'Prism: not a call (' + pct + '%)');
+    cardEl.appendChild(badge);
+  }
+}
+
+function showCallButton() {
+  callWrap.innerHTML = '';
+  const label = document.createElement('div');
+  label.className = 'label';
+  label.textContent = 'the number to ring';
+  label.style.marginTop = '18px';
+  const input = document.createElement('input');
+  input.type = 'tel';
+  input.id = 'to';
+  input.placeholder = '+918041234567';
+  input.style.cssText = 'width:100%;margin-top:6px;padding:14px 16px;border-radius:12px;' +
+    'border:1px solid #262e3a;background:#11151c;color:#eef2f7;font:16px/1 inherit;';
+  const button = document.createElement('button');
+  button.textContent = 'Place the call';
+  button.style.marginTop = '10px';
+  button.addEventListener('click', function () { placeCall(button, input.value); });
+  callWrap.appendChild(label);
+  callWrap.appendChild(input);
+  callWrap.appendChild(button);
+}
+
+async function placeCall(button, to) {
+  if (!sessionId) return;
+  button.disabled = true;
+  setStatus('calling', 'Calling', 'ringing the company now');
+  let data;
+  try {
+    const res = await fetch('/api/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: sessionId, to: to || '' })
+    });
+    data = await res.json();
+  } catch (e) {
+    setStatus('failed', 'Could not call', String(e));
+    button.disabled = false;
+    return;
+  }
+  if (data.state === 'calling') {
+    setStatus('calling', 'Calling', 'the call is running; the outcome arrives when it ends');
+    pollCall();
+    return;
+  }
+  if (data.blocked) {
+    setStatus('ready', 'Ready to call', data.blocked);
+    button.disabled = false;
+    return;
+  }
+  setStatus('failed', 'Could not call', data.error || 'the call was refused');
+  button.disabled = false;
+}
+
+let watcher = null;
+
+function watchSession() {
+  if (watcher) clearInterval(watcher);
+  if (!sessionId) return;
+  watcher = setInterval(async function () {
+    try {
+      const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.state === 'completed' || data.state === 'failed') {
+        clearInterval(watcher);
+        watcher = null;
+        callWrap.innerHTML = '';
+        setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call',
+          data.reference ? 'Reference: ' + data.reference : (data.outcome || ''));
+      }
+    } catch (e) { /* keep watching */ }
+  }, 4000);
+}
+
+async function pollCall() {
+  if (!sessionId) return;
+  try {
+    const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
+    const data = await res.json();
+    if (data.state === 'completed' || data.state === 'failed') {
+      const line = data.reference ? 'Reference: ' + data.reference : (data.outcome || '');
+      setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call', line);
+      return;
+    }
+  } catch (e) { /* keep waiting */ }
+  setTimeout(pollCall, 3000);
+}
+
+async function send(blob, isSample) {
+  clearOutput();
+  setStatus('reading', 'Reading the note', isSample ? 'a sample note, sent through the same pipeline' : 'hearing it, deciding whether it needs a call');
+  recordBtn.disabled = true;
+  sampleBtn.disabled = true;
+  let data;
+  try {
+    const res = await fetch('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'audio/webm' },
+      body: blob
+    });
+    data = await res.json();
+  } catch (e) {
+    setStatus('failed', 'Nothing came back', String(e));
+    recordBtn.disabled = false;
+    sampleBtn.disabled = false;
+    return;
+  }
+  recordBtn.disabled = false;
+  sampleBtn.disabled = false;
+  if (data.error) {
+    setStatus('failed', 'Nothing came back', data.error);
+    return;
+  }
+  sessionId = data.session;
+  (data.lines || []).forEach(function (pair) { addLine(pair.said, pair.english); });
+  goalCard(data.goal, data.prism, isSample);
+  watchSession();
+  if (data.state === 'ready') {
+    setStatus('ready', 'Ready to call', 'Kal knows what the call is for');
+    showCallButton();
+  } else if (data.state === 'needs-detail') {
+    setStatus('needs-detail', 'Needs one more detail', 'say what to do about it and what it is about');
+  } else {
+    setStatus('not-a-call', 'Not a call', 'this reads as a note or a reminder, not something to ring about');
+  }
+}
+
+async function toggleRecording() {
+  if (recorder && recorder.state === 'recording') {
+    recorder.stop();
+    return;
+  }
+  errEl.textContent = '';
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    setStatus('failed', 'No microphone', 'the browser did not give the microphone: ' + e.name +
+      '. Try the sample note instead.');
+    return;
+  }
+  chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.addEventListener('dataavailable', function (event) {
+    if (event.data && event.data.size) chunks.push(event.data);
+  });
+  recorder.addEventListener('stop', function () {
+    clearInterval(timer);
+    stream.getTracks().forEach(function (track) { track.stop(); });
+    recordBtn.textContent = 'Record your note';
+    const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+    if (blob.size < 1000) {
+      setStatus('failed', 'Nothing recorded', 'the recording was empty; try again');
+      return;
+    }
+    send(blob, false);
+  });
+  recorder.start();
+  recordBtn.textContent = 'Stop and send';
+  const started = Date.now();
+  setStatus('recording', 'Recording', 'tap stop when you are done');
+  timer = setInterval(function () {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    statusText.textContent = 'Recording ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }, 250);
+}
+
+recordBtn.addEventListener('click', toggleRecording);
+
+sampleBtn.addEventListener('click', async function () {
+  setStatus('reading', 'Loading the sample', '');
+  try {
+    const res = await fetch('/sample.wav');
+    if (!res.ok) throw new Error('no sample file');
+    const blob = await res.blob();
+    send(new Blob([blob], { type: 'audio/wav' }), true);
+  } catch (e) {
+    setStatus('failed', 'No sample', String(e));
+  }
+});
+</script>
+</body>
+</html>
+"""
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Kal"
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, close=False):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if close:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
+    def _json(self, status, payload):
+        self._send(status, json.dumps(payload), "application/json")
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        parsed = urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            self._send(200, PAGE, "text/html; charset=utf-8")
             return
-        if self.path == "/audio.wav":
-            try:
-                path = sample_audio()
-            except (VoiceError, ConfigError) as error:
-                self._send(503, str(error).encode("utf-8"), "text/plain; charset=utf-8")
+        if parsed.path == "/sample.wav":
+            if not os.path.exists(SAMPLE_PATH):
+                self._send(404, "no sample", "text/plain; charset=utf-8")
                 return
-            with open(path, "rb") as handle:
+            with open(SAMPLE_PATH, "rb") as handle:
                 self._send(200, handle.read(), "audio/wav")
             return
-        self._send(404, b"not here", "text/plain; charset=utf-8")
+        if parsed.path == "/api/state":
+            session_id = (parse_qs(parsed.query).get("session") or [""])[0]
+            with SESSIONS_LOCK:
+                session = SESSIONS.get(session_id)
+                if session is None:
+                    self._json(404, {"error": "no such note"})
+                    return
+                self._json(200, dict(session["call"], state=session["call"].get("state", session["state"])))
+            return
+        self._send(404, "not here", "text/plain; charset=utf-8")
 
     def do_POST(self):
-        if self.path != "/api/run":
-            self._send(404, b"not here", "text/plain; charset=utf-8")
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/webhook":
+            try:
+                payload = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                self._json(400, {"error": "not json"})
+                return
+            report = finish_call(payload)
+            self._json(200, {"received": True, "status": report.status})
             return
+
+        if parsed.path == "/api/call":
+            try:
+                body = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                self._json(400, {"error": "not json"})
+                return
+            status, answer = start_call(
+                str(body.get("session") or ""), str(body.get("to") or "")
+            )
+            self._json(status, answer)
+            return
+
+        if parsed.path != "/api/run":
+            self._send(404, "not here", "text/plain; charset=utf-8")
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_AUDIO_BYTES:
+            # Read what the client is sending before answering, or it sees a closed
+            # connection instead of the reason.
+            self.rfile.read(min(length, MAX_AUDIO_BYTES + 1))
+            self._json(
+                413,
+                {"error": "that note is %.1f MB; the page accepts up to 2 MB" % (length / 1048576.0)},
+            )
+            return
+
+        audio = self._body()
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        suffix = AUDIO_TYPES.get(content_type)
+        if suffix is None:
+            self._json(415, {"error": "send audio as webm, ogg, wav, m4a or mp3, not " + (content_type or "nothing")})
+            return
+
+        if len(audio) < 1000:
+            self._json(400, {"error": "that recording was empty"})
+            return
+
+        client = self.client_address[0]
+        if not GUARD.allow(client):
+            wait = GUARD.retry_after(client)
+            self._json(429, {"error": "three notes every ten minutes is the limit here; try again in %d seconds" % wait})
+            return
+
+        path = os.path.join("/tmp", "kal-note-%s.%s" % (uuid.uuid4().hex, suffix))
         try:
-            answer = run_once(sample_audio())
-        except (ConfigError, SpeechError, VoiceError) as error:
-            self._send(200, json.dumps({"error": str(error)}).encode("utf-8"), "application/json")
+            with open(path, "wb") as handle:
+                handle.write(audio)
+            answer = read_note(path)
+        except ConfigError as error:
+            self._json(200, {"error": str(error)})
             return
-        self._send(200, json.dumps(answer).encode("utf-8"), "application/json")
+        except SpeechError as error:
+            self._json(200, {"error": "Sarvam could not hear that note: " + str(error)})
+            return
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+        session_id = uuid.uuid4().hex
+        with SESSIONS_LOCK:
+            SESSIONS[session_id] = {
+                "goal": Goal(
+                    action=answer["goal"]["action"],
+                    subject=answer["goal"]["subject"],
+                    reason=answer["goal"]["reason"],
+                    months=list(answer["goal"]["months"]),
+                ),
+                "state": answer["state"],
+                "call_state": CallState(goal=answer["goal"]["sentence"]),
+                "call": {"state": answer["state"]},
+                "created": time.time(),
+            }
+        answer["session"] = session_id
+        self._json(200, answer)
 
     def log_message(self, fmt, *args):
         print("%s - %s" % (self.address_string(), fmt % args))
 
 
 def main():
+    sarvam_api_key()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print("Kal on http://%s:%d" % (HOST, PORT))
     server.serve_forever()
