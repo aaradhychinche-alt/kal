@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-233 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+236 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
