@@ -160,6 +160,7 @@ def next_move(
     language=None,
     max_tokens=200,
     system=None,
+    temperature=0.3,
 ):
     """Ask the 105B model what Kal should say next, in the caller's language."""
     key = api_key or sarvam_api_key()
@@ -167,7 +168,7 @@ def next_move(
     payload = {
         "model": model,
         "messages": build_messages(goal, state, language, system),
-        "temperature": 0.3,
+        "temperature": temperature,
         "max_tokens": max_tokens,
     }
     if model == SARVAM_CHAT_MODEL_THINKING:
@@ -265,7 +266,9 @@ POINTS_SYSTEM = (
     "names and plan names exactly as they were said. Never drop a point, never summarise, "
     "never advise, and never add anything that is not in the note. The note may be in Hindi, "
     "Hinglish or any other language: write the subject, the reason and every point in English "
-    "whatever language it came in, keeping names, amounts, months and places as they were said."
+    "whatever language it came in: translate each point, do not copy the person's words, and "
+    "keep names, amounts, months and places as they were said. The first point is the main "
+    "complaint, and a point is never left out because another one sounds similar."
 )
 
 MAX_POINTS = 8
@@ -356,6 +359,7 @@ def read_reading(note, api_key=None, transport=None, timeout=60, language=None):
         language=language,
         max_tokens=500,
         system=POINTS_SYSTEM,
+        temperature=0.0,
     )
     return parse_reading(reply.text)
 
