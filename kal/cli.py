@@ -22,6 +22,7 @@ from .config import ConfigError, sarvam_api_key
 from .decide import DecisionError, decide, sharpen
 from .dialogue import DialogueError, opening_line
 from .goal import Goal, is_actionable, parse_goal
+from .ivr import IvrError, IvrSession, parse_menu, review_call
 from .reminder import speak_reminder
 from .speech import SpeechError, transcribe
 from .translate import TranslateError
@@ -84,6 +85,12 @@ def build_parser():
         "--to",
         metavar="NUMBER",
         help="the number to dial for --call, in E.164 such as +918041234567",
+    )
+    parser.add_argument(
+        "--ivr",
+        metavar="PATH",
+        help="a menu the machine said, or a call transcript as JSON, to decide what Kal would press "
+        "(use - to read it from stdin)",
     )
     parser.add_argument(
         "--check-key",
@@ -173,6 +180,9 @@ def main(argv=None):
             return 2
         print("Sarvam key: present")
 
+    if args.ivr:
+        return _ivr(args, goal, asked or None)
+
     if args.opening:
         if not is_actionable(goal):
             print("No opening line: the goal is not clear enough to say out loud.", file=sys.stderr)
@@ -253,6 +263,59 @@ def main(argv=None):
 
     if not is_actionable(goal):
         return 1
+    return 0
+
+
+def _ivr(args, goal, language):
+    """One turn of the machine, or a whole finished call, through the IVR component."""
+    try:
+        if args.ivr == "-":
+            raw = sys.stdin.read()
+        else:
+            with open(args.ivr, encoding="utf-8") as handle:
+                raw = handle.read()
+    except OSError as error:
+        print("Could not read that menu: " + str(error), file=sys.stderr)
+        return 2
+
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+
+    try:
+        if isinstance(payload, dict) and "interaction_transcript" in payload:
+            review = review_call(payload["interaction_transcript"], goal, language=language)
+            if args.json:
+                print(json.dumps({
+                    "menus": review.menus,
+                    "presses": review.presses,
+                    "ended": review.ended,
+                    "stuck_at": review.stuck_at,
+                }, indent=2, ensure_ascii=False))
+            else:
+                print(review.summary())
+            return 0
+
+        menu = parse_menu(raw)
+        session = IvrSession(goal, language=language)
+        move = session.next_move(raw)
+    except (ConfigError, IvrError) as error:
+        sys.stdout.flush()
+        print("Could not decide what to press: " + str(error), file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps({
+            "menu": menu.describe(),
+            "options": [{"key": option.key, "text": option.text, "language": option.language}
+                        for option in menu.options],
+            "asks_for_digits": menu.asks_for_digits,
+            "move": {"kind": move.kind, "key": move.key, "because": move.because},
+        }, indent=2, ensure_ascii=False))
+    else:
+        print("Menu: " + menu.describe())
+        print("Kal: " + move.describe())
     return 0
 
 

@@ -30,7 +30,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import List
 
-from . import languages
+from . import ivr, languages
 from .config import VoiceSetup, voice_setup
 from .state import CallState, Speaker
 
@@ -182,7 +182,7 @@ def build_call(goal, to_number, setup, language=None, webhook_url=None, metadata
             "connection_id": setup.connection_id,
             "agent_phone_number": e164(setup.agent_phone_number),
         },
-        "agent_variables": goal_variables(goal),
+        "agent_variables": dict(goal_variables(goal), **ivr.variables()),
     }
     if overrides:
         app_config["app_overrides"] = overrides
