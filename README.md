@@ -17,9 +17,9 @@ handed to a Sarvam voice agent with its first line written by the 105B model. Th
 dialling needs a phone number, which is the one thing still missing; see
 [The call itself](#the-call-itself).
 
-- `kal/goal.py` turns a messy spoken request into an action, a subject, a reason and the months mentioned. Rule based, no API key needed.
+- `kal/goal.py` turns a messy spoken request into an action, a subject, a reason, the months mentioned and every point the person made. The four fields are rule based and need no key; the points come from the 105B.
 - `kal/decide.py` asks Sarvam Prism whether a note needs a call at all and what it wants done, before Kal spends anything on one.
-- `kal/dialogue.py` asks the 105B model for the first thing Kal says on the call, in the note's language, and is the loop that decides the next move once the IVR starts.
+- `kal/dialogue.py` asks the 105B model for the first thing Kal says on the call, in the note's language, for the subject, the reason and every point in the note, and is the loop that decides the next move once the IVR starts.
 - `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript, with the language Saaras heard and how sure it was.
 - `kal/languages.py` is the one table of which languages Kal can hear, answer in and speak, and where the three models disagree. Nothing else hard-codes a language code.
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-229 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+232 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -92,19 +92,64 @@ Real notes, real answers, on 27 December 2026:
 
 | Note | Call? | Wants | Verdict |
 | --- | --- | --- | --- |
-| cancel my broadband, the router keeps dying, I am not paying for January | 90% | cancel 93% | call |
-| my electricity bill has a wrong charge of 400 rupees, get it refunded | 88% | refund 84% | call |
-| broadband ka connection kaata do, router kharab hai | 82% | cancel 96% | call, and the rules had found no action at all |
-| cancel | 65% | cancel 89% | ask: a call to cancel what? |
-| remind me to buy milk tomorrow morning | 4% | nothing | no call |
-| what is the weather in Pune today | 3% | nothing 95% | no call |
-| note down: wifi password is hunter2 | 3% | nothing 95% | no call |
+| cancel my broadband, the router keeps dying, I am not paying for January | 95% | cancel 94% | call |
+| my electricity bill has a wrong charge of 400 rupees, get it refunded | 96% | refund 48% | call |
+| broadband ka connection kaata do, router kharab hai | 94% | cancel 96% | call |
+| the friend's note, below, in full | 95% | cancel 86% | call |
+| cancel | 28% | cancel 87% | no call |
+| remind me to buy milk tomorrow morning | 4% | none 93% | no call |
+| what is the weather in Pune today | 7% | none 89% | no call |
+| note down: wifi password is hunter2 | 4% | none 95% | no call |
 
-The third verdict is the useful one. Prism's probabilities are calibrated, so Kal
-acts above 80% on both numbers, treats anything under 50% as not a call, and asks
-the person in between rather than spending a call on a guess. The row that says
-"ask" is a note that says "cancel" and nothing else: Prism is fairly sure what the
-person wants and not sure enough that there is anything to call about.
+Prism is told what the note is: it goes in as "a person left this note for an
+assistant that makes phone calls", because read cold a long complaint reads like a
+story rather than a request, and the same note scored 72% that way against 95% with
+one line of context. Its probabilities are calibrated, so Kal acts above 80%, treats
+anything under 50% as not a call, and asks the person in between rather than spending
+a call on a guess. On the action, what matters is that an action beats "nothing is
+being asked for", not that one action wins by a mile: a wrong bill reads as refund to
+some and dispute to others, and both mean billing.
+
+## Everything the person said
+
+Four fields are what a call needs to be shaped: an action, a subject, a reason, a
+month. They are not what the person said. A note that asks to cancel a line, says
+the router dies every morning, says the January bill is wrong and charged more than
+the plan, and mentions living in Pune is not a cancellation call with three details
+thrown away: the wrong bill and the overcharge are complaints in their own right, and
+a call that argues only the cancellation argues half the case.
+
+So the 105B reads every note twice: once for the shape of the call, and once for
+every point in it. `kal/dialogue.py` asks for JSON, `subject`, `reason` and `points`,
+and the points are the person's own list, one short English sentence each, in the
+order they said them. The rules still name the action, Prism still gates the call,
+and the model's subject and reason are used when it gives them, because the rules
+read a long rambling note badly ("because: broadband working" is the opposite of what
+was said).
+
+The note this was built against, from the demo, is five things in eight sentences:
+
+> Mera broadband kaam nahi kar raha. Router baar baar band ho jaata hai, roz subah
+> reset karna padta hai. January ka bill bhi galat aaya hai, maine jo plan liya tha
+> usse zyada charge kiya hai. Main Pune mein rehta hoon. Mujhe ye connection cancel
+> karna hai, please mera account band kar dijiye.
+
+What Kal keeps from it:
+
+| | |
+| --- | --- |
+| action | cancel |
+| about | broadband connection |
+| because | My broadband is not working |
+| month | january |
+| points | My broadband is not working · The router keeps shutting down · I have to reset it every morning · The January bill is also wrong · The plan I took has charged more · I live in Pune · I need to cancel this connection · Please close my account |
+
+Eight lines for five complaints, on purpose. The list does not merge: a fault, a
+symptom, a wrong bill, an overcharge, a place and a request each keep their own line,
+because merging is what loses things (asked to group them, the same model produced
+three lines and folded Pune and the cancellation into one). Nothing is dropped, and
+the points travel to the call as `goal_points`, so the agent argues all of them and
+`agent.md` tells it to raise every one the human has not dealt with.
 
 ## The call itself
 
@@ -158,7 +203,7 @@ What goes over the wire, from `kal/agents.py`:
 - `app_config` names the committed agent (`app_id`, `app_version`) and the line it
   dials from (`connection_id`, `agent_phone_number`)
 - `agent_variables` carries the goal: `goal_action`, `goal_subject`, `goal_reason`,
-  `goal_months`, `goal_sentence`
+  `goal_months`, `goal_sentence` and `goal_points`, every point the person made
 - `app_overrides.initial_language_name` starts the agent in the note's language
 - `user_config.user_phone_number` is the number being called
 
@@ -251,14 +296,26 @@ about how to reach a person.
 ## The page
 
 `python3 -m kal.web` serves one page on http://127.0.0.1:8000, sized for a phone.
-The button opens the microphone with `getUserMedia`, records with `MediaRecorder`,
-and posts the audio to `/api/run`, which runs exactly what the CLI runs: Saaras hears
-the note twice, Prism decides whether it needs a call, the goal parser turns it into
-an action, a subject and a reason. There is no pre-recorded run behind the button.
+The button opens the microphone with `getUserMedia`, records with `MediaRecorder`
+until it is pressed again, and posts the audio to `/api/run`, which runs exactly what
+the CLI runs: Saaras hears the note, Prism decides whether it needs a call, the 105B
+names the subject, the reason and every point, and the goal parser shapes the call.
+There is no pre-recorded run behind the button, and nothing caps the length: chunks
+arrive every half second, the buffered data is asked for before the recorder stops,
+and the blob is built after the last chunk is in hand, so a twenty second note is
+twenty seconds and not six.
+
+The transcript reads the way the person speaks. A Hindi note comes back in Roman
+letters, Hinglish as it was said, with the Devanagari underneath because Saaras was
+asked for it anyway; a note in any other language keeps its own script, and the
+English sits under both for whoever is reading.
 The sample is a second button that says it is a sample, and its result is labelled
 "sample note" so nobody mistakes one for the other.
 
 The page has one status line, because the question a stranger has is what happened:
+
+The card under it keeps the four fields the call is shaped by and lists every point
+Kal heard, so nothing a person said disappears between the microphone and the phone.
 
 | The line | What it means |
 | --- | --- |
@@ -284,13 +341,15 @@ making a fresh text-to-speech call each time.
 
 **Tested where, and what was not.** The recording path was run in a real Chrome with
 `MediaRecorder` and a real upload, and the audio it recorded went through the real
-Saaras and Prism calls: six seconds of a Hinglish note came back as four lines with
-their English, the goal cancel / broadband / router shuts down every day / january,
-and "Ready to call". The microphone in that test was Chrome's synthetic audio device
-fed with `kal/sample-note.wav`, not a physical microphone in someone's hand, so the
-one thing still unproven is a real person speaking into a real phone. The "Call
-completed" state was exercised by replaying a Sarvam webhook payload at the page, not
-by a real call, because a real call needs the phone number the README lists above.
+Saaras, Prism and 105B calls. A twenty second note recorded from press to press: the
+page reported `Recording 0:20`, the whole note came back, the transcript line was
+Hinglish with the Devanagari underneath, the card listed all eight points, and the
+line said "Ready to call" at 95%. The microphone in that test was Chrome's synthetic
+audio device fed with a recording of the note, not a physical microphone in someone's
+hand, so the one thing still unproven is a real person speaking into a real phone. The
+"Call completed" state was exercised by replaying a Sarvam webhook payload at the
+page, not by a real call, because a real call needs the phone number the README lists
+above.
 
 ## Languages
 
