@@ -144,6 +144,11 @@ class BuildCallTests(unittest.TestCase):
         self.assertEqual(overrides["initial_bot_message"], "Namaste, main Kal bol raha hoon.")
         self.assertEqual(overrides["initial_language_name"], "Hindi")
 
+    def test_the_operator_keys_reach_the_agent(self):
+        # So the live agent and the IVR component agree on how to reach a person.
+        payload = build_call(GOAL, "+918041234567", SETUP)
+        self.assertEqual(payload["app_config"]["agent_variables"]["ivr_operator_keys"], "0, 9")
+
     def test_the_url_carries_the_org_and_the_workspace(self):
         self.assertEqual(
             outbound_url(SETUP),
