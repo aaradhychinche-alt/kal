@@ -43,6 +43,7 @@ from .dialogue import DialogueError, Reading, read_reading
 from .goal import Goal, is_actionable, parse_goal
 from .speech import SpeechError, transcribe
 from .state import CallState
+from .vision import VisionError, read_tasks
 
 HOST = os.environ.get("KAL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KAL_PORT", "8000"))
@@ -50,6 +51,8 @@ PORT = int(os.environ.get("KAL_PORT", "8000"))
 # What the microphone may send, and how often. A twenty second note is about a
 # hundred kilobytes of Opus, so 2 MB is generous and still a hard stop.
 MAX_AUDIO_BYTES = 2 * 1024 * 1024
+# A phone photo of a page is a few megabytes, and Sarvam Vision also takes a PDF.
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_RUNS_PER_WINDOW = 3
 WINDOW_SECONDS = 600
 
@@ -60,6 +63,14 @@ AUDIO_TYPES = {
     "audio/x-wav": "wav",
     "audio/mp4": "m4a",
     "audio/mpeg": "mp3",
+}
+
+PHOTO_TYPES = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/heic": "heic",
+    "application/pdf": "pdf",
 }
 
 SAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample-note.wav")
@@ -213,6 +224,11 @@ def read_note(audio_path, transcribe_fn=None, decide_fn=None, reading_fn=None):
     return answer
 
 
+def read_photo(path):
+    """Read a photographed list into tasks with Sarvam Vision."""
+    return read_tasks(path)
+
+
 def start_call(session_id, to_number=""):
     """Place the call for a ready note, or say exactly what is missing."""
     with SESSIONS_LOCK:
@@ -344,6 +360,9 @@ PAGE = """<!doctype html>
 
   <button id="record">Record your note</button>
   <button id="sample" class="quiet">Or try a sample note (not your voice)</button>
+  <button id="photo" class="quiet">Or send a photo of a handwritten list</button>
+  <input type="file" id="photoFile" accept="image/*,application/pdf" hidden>
+  <div id="photoWrap"></div>
 
   <div class="status" id="status" data-state="idle"><span class="dot"></span><span id="statusText">Nothing recorded yet</span></div>
   <p class="why" id="why"></p>
@@ -356,6 +375,9 @@ PAGE = """<!doctype html>
 <script>
 const recordBtn = document.getElementById('record');
 const sampleBtn = document.getElementById('sample');
+const photoBtn = document.getElementById('photo');
+const photoFile = document.getElementById('photoFile');
+const photoWrap = document.getElementById('photoWrap');
 const statusEl = document.getElementById('status');
 const statusText = document.getElementById('statusText');
 const whyEl = document.getElementById('why');
@@ -380,6 +402,7 @@ function clearOutput() {
   cardEl.className = 'card hidden';
   cardEl.innerHTML = '';
   callWrap.innerHTML = '';
+  photoWrap.innerHTML = '';
   errEl.textContent = '';
 }
 
@@ -618,6 +641,72 @@ async function toggleRecording() {
   }, 250);
 }
 
+photoBtn.addEventListener('click', function () { photoFile.click(); });
+
+photoFile.addEventListener('change', function () {
+  const file = photoFile.files && photoFile.files[0];
+  photoFile.value = '';
+  if (file) sendPhoto(file);
+});
+
+async function sendPhoto(file) {
+  clearOutput();
+  photoBtn.disabled = true;
+  const note = document.createElement('div');
+  note.className = 'label';
+  note.style.marginTop = '16px';
+  note.textContent = 'reading the photo…';
+  photoWrap.appendChild(note);
+  let data;
+  try {
+    const res = await fetch('/api/photo', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file
+    });
+    data = await res.json();
+  } catch (e) {
+    note.textContent = 'the photo did not go through: ' + e;
+    photoBtn.disabled = false;
+    return;
+  }
+  photoBtn.disabled = false;
+  photoWrap.innerHTML = '';
+  if (data.error) {
+    const bad = document.createElement('div');
+    bad.className = 'err';
+    bad.textContent = data.error;
+    photoWrap.appendChild(bad);
+    return;
+  }
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.style.marginTop = '16px';
+  const head = document.createElement('div');
+  head.className = 'label';
+  head.textContent = 'what the photo said (' + data.tasks.length + ')';
+  card.appendChild(head);
+  const list = document.createElement('ul');
+  list.className = 'points';
+  data.tasks.forEach(function (task) {
+    const item = document.createElement('li');
+    const line = document.createElement('div');
+    line.textContent = [task.action, task.subject].filter(Boolean).join(' ') || 'unclear';
+    item.appendChild(line);
+    const extra = [task.when, task.reason].filter(Boolean).join(' · ');
+    if (extra) {
+      const sub = document.createElement('div');
+      sub.className = 'hint';
+      sub.textContent = extra;
+      item.appendChild(sub);
+    }
+    list.appendChild(item);
+  });
+  card.appendChild(list);
+  photoWrap.appendChild(card);
+  setStatus('idle', 'Read the photo', 'a photo is not a call; record a note when you want one made');
+}
+
 recordBtn.addEventListener('click', toggleRecording);
 
 sampleBtn.addEventListener('click', async function () {
@@ -704,6 +793,64 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("session") or ""), str(body.get("to") or "")
             )
             self._json(status, answer)
+            return
+
+        if parsed.path == "/api/photo":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_PHOTO_BYTES:
+                self.rfile.read(min(length, MAX_PHOTO_BYTES + 1))
+                self._json(
+                    413,
+                    {"error": "that photo is %.1f MB; the page accepts up to 8 MB" % (length / 1048576.0)},
+                )
+                return
+            photo = self._body()
+            content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            suffix = PHOTO_TYPES.get(content_type)
+            if suffix is None:
+                self._json(
+                    415,
+                    {"error": "send the photo as jpeg, png, webp or pdf, not " + (content_type or "nothing")},
+                )
+                return
+            if len(photo) < 1000:
+                self._json(400, {"error": "that file was empty"})
+                return
+            client = self.client_address[0]
+            if not GUARD.allow(client):
+                wait = GUARD.retry_after(client)
+                self._json(
+                    429,
+                    {"error": "three reads every ten minutes is the limit here; try again in %d seconds" % wait},
+                )
+                return
+            path = os.path.join("/tmp", "kal-page-%s.%s" % (uuid.uuid4().hex, suffix))
+            try:
+                with open(path, "wb") as handle:
+                    handle.write(photo)
+                reading = read_photo(path)
+            except ConfigError as error:
+                self._json(200, {"error": str(error)})
+                return
+            except VisionError as error:
+                self._json(200, {"error": "Sarvam could not read that page: " + str(error)})
+                return
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            self._json(
+                200,
+                {
+                    "tasks": [
+                        {"action": t.action, "subject": t.subject, "reason": t.reason, "when": t.when}
+                        for t in reading.tasks
+                    ],
+                    "pages": reading.pages,
+                    "job": reading.job_id,
+                },
+            )
             return
 
         if parsed.path != "/api/run":
