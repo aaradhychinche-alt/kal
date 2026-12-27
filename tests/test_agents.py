@@ -114,7 +114,8 @@ class BuildCallTests(unittest.TestCase):
         self.assertIn("january", variables["goal_months"])
         self.assertIn("Kal will call to cancel", variables["goal_sentence"])
         self.assertEqual(set(goal_variables(GOAL)), {
-            "goal_action", "goal_subject", "goal_reason", "goal_months", "goal_sentence"
+            "goal_action", "goal_subject", "goal_reason", "goal_months", "goal_sentence",
+            "goal_points",
         })
 
     def test_the_language_the_agent_starts_in_is_the_note_language(self):
@@ -143,6 +144,13 @@ class BuildCallTests(unittest.TestCase):
         overrides = payload["app_config"]["app_overrides"]
         self.assertEqual(overrides["initial_bot_message"], "Namaste, main Kal bol raha hoon.")
         self.assertEqual(overrides["initial_language_name"], "Hindi")
+
+    def test_every_point_the_person_made_reaches_the_call(self):
+        goal = parse_goal("cancel my broadband, the router keeps dying")
+        goal.points = ["the January bill is wrong", "charged more than the plan"]
+        variables = goal_variables(goal)
+        self.assertEqual(variables["goal_points"],
+                         "the January bill is wrong; charged more than the plan")
 
     def test_the_operator_keys_reach_the_agent(self):
         # So the live agent and the IVR component agree on how to reach a person.

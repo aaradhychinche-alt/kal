@@ -75,63 +75,126 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(guard.allow("1.2.3.4", now=1011))
 
 
-class ReadNoteTests(unittest.TestCase):
-    def _hear(self, mode="transcribe"):
-        return lambda path, mode=None, **kwargs: canned(CANCEL)
+def heard(text, language):
+    class Heard:
+        pass
 
+    item = Heard()
+    item.text = text
+    item.language = language
+    item.language_probability = 0.93
+    return item
+
+
+def hearing(by_mode):
+    """A stand-in for Saaras that answers differently for each mode."""
+    seen = []
+
+    def hear(path, mode=None, **kwargs):
+        seen.append(mode)
+        text, language = by_mode.get(mode, ("", "hi-IN"))
+        return heard(text, language)
+
+    hear.modes = seen
+    return hear
+
+
+HINDI_NATIVE = "मेरा ब्रॉडबैंड कैंसिल करो, राउटर खराब है, जनवरी का पैसा नहीं दूँगा"
+HINDI_ROMAN = "mera broadband cancel karo, router kharab hai, january ka paisa nahi dunga"
+ENGLISH = "cancel my broadband, the router is bad, I will not pay for January"
+
+
+class ReadNoteTests(unittest.TestCase):
     def test_the_pipeline_returns_the_note_the_goal_and_the_verdict(self):
-        answer = web.read_note(
-            "/tmp/x.webm",
-            transcribe_fn=self._hear(),
-            decide_fn=lambda text: FakeDecision("call"),
-        )
+        hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"),
+                        "translit": (HINDI_ROMAN, "hi-IN"),
+                        "translate": (ENGLISH, "en-IN")})
+        answer = web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=lambda text: FakeDecision("call"))
         self.assertEqual(answer["state"], "ready")
         self.assertIn("broadband", answer["goal"]["subject"])
         self.assertEqual(answer["goal"]["months"], ["january"])
         self.assertEqual(answer["prism"]["verdict"], "call")
         self.assertEqual(answer["heard"]["language"], "hi-IN")
-        self.assertTrue(answer["lines"])
+        self.assertEqual(answer["transcript"]["primary"], HINDI_ROMAN)
+        self.assertEqual(answer["transcript"]["primary_label"], "Hinglish")
+        self.assertEqual(answer["transcript"]["native"], HINDI_NATIVE)
+        self.assertEqual(answer["transcript"]["english"], ENGLISH)
 
-    def test_a_note_that_is_not_a_call_says_so(self):
+    def test_a_hindi_note_is_read_three_ways_and_a_roman_line_comes_first(self):
+        hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"),
+                        "translit": (HINDI_ROMAN, "hi-IN"),
+                        "translate": (ENGLISH, "en-IN")})
+        web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=lambda text: FakeDecision("call"))
+        self.assertEqual(sorted(hear.modes), ["transcribe", "translate", "translit"])
+
+    def test_another_language_keeps_its_own_script_and_is_not_read_a_third_time(self):
+        tamil = "என் பிராட்பேண்ட் வேலை செய்யவில்லை"
+        hear = hearing({"transcribe": (tamil, "ta-IN"),
+                        "translate": ("my broadband is not working", "en-IN")})
+        answer = web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=lambda text: FakeDecision("call"))
+        self.assertEqual(answer["transcript"]["primary"], tamil)
+        self.assertEqual(answer["transcript"]["native"], "")
+        self.assertIn("Tamil", answer["transcript"]["primary_label"])
+        self.assertNotIn("translit", hear.modes)
+
+    def test_every_point_the_person_made_is_in_the_answer_and_the_call(self):
+        friend = ("mera broadband kaam nahi kar raha. router baar baar band ho jaata hai. "
+                  "january ka bill galat aaya hai, plan se zyada charge kiya hai. "
+                  "main pune mein rehta hoon. mujhe ye connection cancel karna hai.")
+        five = [
+            "The broadband is not working.",
+            "The router keeps shutting down and needs a reset every morning.",
+            "The January bill is wrong: more was charged than the plan.",
+            "He lives in Pune.",
+            "He wants the connection cancelled and the account closed.",
+        ]
+        hear = hearing({"transcribe": (friend, "hi-IN"),
+                        "translit": (friend, "hi-IN"),
+                        "translate": (friend, "en-IN")})
         answer = web.read_note(
             "/tmp/x.webm",
-            transcribe_fn=lambda path, mode=None, **kw: canned("remind me to buy milk"),
-            decide_fn=lambda text: FakeDecision("no call", 0.04, "none", 0.8),
+            transcribe_fn=hear,
+            decide_fn=lambda text: FakeDecision("call"),
+            reading_fn=lambda text: web.Reading(subject="broadband connection",
+                                                reason="not working and overcharged",
+                                                points=five),
         )
+        self.assertEqual(answer["goal"]["points"], five)
+        self.assertEqual(answer["goal"]["subject"], "broadband connection")
+        self.assertEqual(answer["goal"]["reason"], "not working and overcharged")
+        self.assertIn("Points to raise", answer["goal"]["brief"])
+        self.assertEqual(answer["points_error"], "")
+
+    def test_a_model_that_cannot_list_points_does_not_lose_the_note(self):
+        def broken(text):
+            raise web.DialogueError("Sarvam 105B failed with status 429: slow down")
+
+        hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"),
+                        "translit": (HINDI_ROMAN, "hi-IN"),
+                        "translate": (ENGLISH, "en-IN")})
+        answer = web.read_note("/tmp/x.webm", transcribe_fn=hear,
+                               decide_fn=lambda text: FakeDecision("call"), reading_fn=broken)
+        self.assertEqual(answer["goal"]["points"], [])
+        self.assertEqual(answer["state"], "ready")
+        self.assertIn("429", answer["points_error"])
+
+    def test_a_note_that_is_not_a_call_says_so(self):
+        hear = hearing({"transcribe": ("remind me to buy milk", "en-IN"),
+                        "translate": ("remind me to buy milk", "en-IN")})
+        answer = web.read_note("/tmp/x.webm", transcribe_fn=hear,
+                               decide_fn=lambda text: FakeDecision("no call", 0.04, "none", 0.8))
         self.assertEqual(answer["state"], "not-a-call")
 
     def test_prism_failing_does_not_lose_the_note(self):
         def broken(text):
             raise web.DecisionError("Sarvam Prism failed with status 402: Credit balance is empty")
 
-        answer = web.read_note(
-            "/tmp/x.webm",
-            transcribe_fn=self._hear(),
-            decide_fn=broken,
-        )
+        hear = hearing({"transcribe": (HINDI_NATIVE, "hi-IN"),
+                        "translit": (HINDI_ROMAN, "hi-IN"),
+                        "translate": (ENGLISH, "en-IN")})
+        answer = web.read_note("/tmp/x.webm", transcribe_fn=hear, decide_fn=broken)
         self.assertEqual(answer["state"], "ready")
         self.assertIn("Credit balance", answer["prism"]["error"])
-
-    def test_the_lines_pair_what_was_said_with_its_english(self):
-        pairs = web.split_lines("मेरा ब्रॉडबैंड बंद करो, राउटर खराब है।", "Cancel my broadband. The router is bad.")
-        self.assertEqual(len(pairs), 2)
-        self.assertIn("ब्रॉडबैंड", pairs[0]["said"])
-        self.assertIn("broadband", pairs[0]["english"])
-
-    def test_a_repeated_opening_is_not_shown_twice(self):
-        pairs = web.split_lines(
-            "मेरा ब्रॉडबैंड कैंसिल करो, राउटर खराब है, मेरा ब्रॉडबैंड",
-            "Cancel my broadband. The router is bad. My broadband.",
-        )
-        self.assertEqual([pair["said"] for pair in pairs],
-                         ["मेरा ब्रॉडबैंड कैंसिल करो", "राउटर खराब है"])
-
-    def test_a_mismatch_is_shown_whole_rather_than_mispaired(self):
-        # Two models read the same audio and disagree on how many sentences it held.
-        pairs = web.split_lines("मेरा ब्रॉडबैंड बंद करो, राउटर खराब है, जनवरी का पैसा नहीं।", "Cancel my broadband.")
-        self.assertEqual(len(pairs), 1)
-        self.assertIn("जनवरी", pairs[0]["said"])
-        self.assertEqual(pairs[0]["english"], "Cancel my broadband.")
 
 
 class ServerTests(unittest.TestCase):
@@ -168,6 +231,8 @@ class ServerTests(unittest.TestCase):
             page = response.read().decode("utf-8")
         self.assertIn("Record your note", page)
         self.assertIn("getUserMedia", page)
+        self.assertIn("requestData", page)
+        self.assertIn("recorder.start(500)", page)
         self.assertIn("try a sample note", page.lower())
         self.assertNotIn("new Audio(", page)
 
@@ -189,10 +254,13 @@ class ServerTests(unittest.TestCase):
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
             "english": CANCEL,
-            "lines": [],
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "sentence": "Kal will call to cancel the broadband.", "ready": True},
+                     "points": ["the January bill is wrong"],
+                     "sentence": "Kal will call to cancel the broadband.",
+                     "brief": "Kal will call to cancel the broadband.",
+                     "ready": True},
         }
         with mock.patch.object(web, "read_note", return_value=dict(answer)):
             for _ in range(3):
@@ -208,10 +276,13 @@ class ServerTests(unittest.TestCase):
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
             "english": CANCEL,
-            "lines": [],
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "sentence": "Kal will call to cancel the broadband.", "ready": True},
+                     "points": ["the January bill is wrong"],
+                     "sentence": "Kal will call to cancel the broadband.",
+                     "brief": "Kal will call to cancel the broadband.",
+                     "ready": True},
         }
         with mock.patch.object(web, "read_note", return_value=dict(answer)):
             status, body = self._post("/api/run", b"x" * 2000)
@@ -241,10 +312,13 @@ class ServerTests(unittest.TestCase):
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
             "english": CANCEL,
-            "lines": [],
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "sentence": "Kal will call to cancel the broadband.", "ready": True},
+                     "points": ["the January bill is wrong"],
+                     "sentence": "Kal will call to cancel the broadband.",
+                     "brief": "Kal will call to cancel the broadband.",
+                     "ready": True},
         }
         with mock.patch.object(web, "read_note", return_value=dict(answer)):
             _, body = self._post("/api/run", b"x" * 2000)
@@ -260,10 +334,13 @@ class ServerTests(unittest.TestCase):
             "state": "ready",
             "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
             "english": CANCEL,
-            "lines": [],
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish", "native": "", "english": CANCEL},
             "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
             "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "sentence": "Kal will call to cancel the broadband.", "ready": True},
+                     "points": ["the January bill is wrong"],
+                     "sentence": "Kal will call to cancel the broadband.",
+                     "brief": "Kal will call to cancel the broadband.",
+                     "ready": True},
         }
         with mock.patch.object(web, "read_note", return_value=dict(answer)):
             _, body = self._post("/api/run", b"x" * 2000)

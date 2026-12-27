@@ -4,6 +4,7 @@ import unittest
 from kal.config import ConfigError
 from kal.decide import (
     CALL_AT,
+    STATE_PREFIX,
     INTENT_CRITERIA,
     NONE,
     PRISM_MODEL,
@@ -19,9 +20,11 @@ from kal.decide import (
 from kal.goal import ACTIONS, parse_goal
 
 
-def canned(callable_probability, action, action_probability, tokens=150):
+def canned(callable_probability, action, action_probability, tokens=150, none_probability=None):
     probabilities = {name: 0.01 for name in INTENT_CRITERIA}
     probabilities[action] = action_probability
+    if none_probability is not None:
+        probabilities[NONE] = none_probability
     return {
         "model": PRISM_MODEL,
         "answers": {
@@ -41,7 +44,8 @@ class PayloadTests(unittest.TestCase):
     def test_the_request_is_one_state_and_two_typed_questions(self):
         payload = build_payload("  cancel my broadband  ")
         self.assertEqual(payload["model"], "sarvam-prism")
-        self.assertEqual(payload["state"], "cancel my broadband")
+        self.assertTrue(payload["state"].endswith("cancel my broadband"))
+        self.assertIn("assistant that makes phone calls", payload["state"])
         self.assertEqual(payload["questions"]["callable"]["type"], "noul")
         self.assertEqual(payload["questions"]["intent"]["type"], "choice")
 
@@ -58,7 +62,7 @@ class PayloadTests(unittest.TestCase):
 
     def test_an_empty_note_is_allowed_as_a_state(self):
         # Prism accepts an empty string and refuses a missing state.
-        self.assertEqual(build_payload("")["state"], "")
+        self.assertEqual(build_payload("")["state"].strip(), STATE_PREFIX.strip())
 
 
 class ReadingAnswersTests(unittest.TestCase):
@@ -80,9 +84,16 @@ class ReadingAnswersTests(unittest.TestCase):
         self.assertTrue(decision.wants_call)
         self.assertLess(0.65, SURE_AT)
 
-    def test_a_confident_call_verdict_needs_both_numbers(self):
-        self.assertEqual(read_answers(canned(0.95, "refund", 0.5)).verdict, "ask")
+    def test_a_call_verdict_needs_a_sure_call_and_something_asked_for(self):
+        self.assertEqual(read_answers(canned(0.95, "refund", 0.48, none_probability=0.02)).verdict, "call")
         self.assertEqual(read_answers(canned(0.5, "refund", 0.95)).verdict, "ask")
+        self.assertEqual(read_answers(canned(0.95, "refund", 0.30, none_probability=0.60)).verdict, "no call")
+
+    def test_two_nearby_actions_splitting_the_vote_do_not_stop_the_call(self):
+        # A wrong bill reads as refund to some and dispute to others; both mean billing.
+        decision = read_answers(canned(0.96, "refund", 0.48, none_probability=0.03))
+        self.assertTrue(decision.wants_something)
+        self.assertEqual(decision.verdict, "call")
 
     def test_none_is_never_a_call(self):
         decision = read_answers(canned(0.99, NONE, 0.99))
@@ -122,7 +133,7 @@ class DecideTests(unittest.TestCase):
         url, headers, body = seen[0]
         self.assertEqual(url, PRISM_URL)
         self.assertEqual(headers["api-subscription-key"], "test-key")
-        self.assertEqual(body["state"], "cancel my broadband")
+        self.assertTrue(body["state"].endswith("cancel my broadband"))
         self.assertEqual(decision.action, "cancel")
 
     def test_a_402_is_reported_with_the_message_sarvam_sent(self):
