@@ -13,11 +13,13 @@ Kal takes the request the way you would say it out loud, works out what you actu
 ## What runs today
 
 A note is heard, judged worth a call, turned into a goal, and the call itself is
-handed to a Sarvam voice agent. The dialling needs a phone number, which is the
-one thing still missing; see [The call itself](#the-call-itself).
+handed to a Sarvam voice agent with its first line written by the 105B model. The
+dialling needs a phone number, which is the one thing still missing; see
+[The call itself](#the-call-itself).
 
 - `kal/goal.py` turns a messy spoken request into an action, a subject, a reason and the months mentioned. Rule based, no API key needed.
 - `kal/decide.py` asks Sarvam Prism whether a note needs a call at all and what it wants done, before Kal spends anything on one.
+- `kal/dialogue.py` asks the 105B model for the first thing Kal says on the call, in the note's language, and is the loop that decides the next move once the IVR starts.
 - `kal/speech.py` sends an audio file to Sarvam's Saaras speech-to-text and returns the transcript, with the language Saaras heard and how sure it was.
 - `kal/languages.py` is the one table of which languages Kal can hear, answer in and speak, and where the three models disagree. Nothing else hard-codes a language code.
 - `kal/state.py` is the call state model: goal, stage, transcript turns, outcome, reference number.
@@ -33,7 +35,7 @@ one thing still missing; see [The call itself](#the-call-itself).
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision and the Voice Agents call, including the error paths.
 
-151 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+170 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -42,7 +44,7 @@ Seven products are wired in. Each one is there because a step of the call needs 
 | Product | Endpoint | What Kal does with it | Live-tested |
 | --- | --- | --- | --- |
 | Saaras | `POST /speech-to-text` | hears the voice note, and detects its language | yes, all eleven languages |
-| Sarvam 105B | `POST /v1/chat/completions` | decides what to say next, in the caller's language | no live call yet |
+| Sarvam 105B | `POST /v1/chat/completions` | writes the first line Kal says on the call, in the caller's language | yes, live on a Hinglish note and an English one |
 | Bulbul | `POST /text-to-speech` | speaks the reminder in the language it was asked for | yes, all eleven languages |
 | Translate (mayura) | `POST /translate` | translates the reminder when the asked-for language differs from the note's | yes, Hindi to Tamil and English to Odia |
 | Transliterate | `POST /transliterate` | moves a typed Roman note into its own script | yes, Roman Hindi and Roman Tamil |
@@ -51,10 +53,9 @@ Seven products are wired in. Each one is there because a step of the call needs 
 | Voice Agents | `POST /outbounds/.../outbounds` | makes the call: IVR, the human, the reference number | no, needs a phone number |
 | Instant voice cloning | `POST /voices/create`, `POST /voices/clone` | an optional reminder voice made from a short clip | yes, created, spoken with, deleted |
 
-Two rows still say no, and they say it on purpose. The 105B model is wired and has
-not been called live yet. Voice Agents is wired to the documented endpoint with the
-goal as the agent's variables, and it cannot dial until there is a phone number
-behind it, so the README counts it as wired and not as done.
+One row still says no, on purpose. Voice Agents is wired to the documented endpoint
+with the goal as the agent's variables, and it cannot dial until there is a phone
+number behind it, so the README counts it as wired and not as done.
 
 Language identification is deliberately absent: Saaras already returns the language it heard, so a second product to say the same thing would be padding.
 
@@ -114,6 +115,42 @@ human. `kal/agents.py` hands it one well-formed call and reads back what happene
 ```bash
 python3 -m kal "cancel my broadband, the router keeps dying" --decide --call --to +918041234567
 ```
+
+The first thing the other side hears is not a template. `kal/dialogue.py` asks the
+105B for it: the goal, said the way a person would say it, in the note's language,
+and that line goes into the call as `initial_bot_message`. Kal asks for
+`sarvam-105b-conversations`, the variant post-trained for real-time dialogue that
+runs with reasoning off, because a reasoning trace on a live call is dead air; the
+thinking variant is available and is told to skip the trace for the same reason.
+
+```bash
+python3 -m kal "mera broadband band karna hai, router kharab hai, January ka paisa nahi dunga" --opening
+```
+
+```
+Kal opens with, in the note's own language: मेरा ब्रॉडबैंड रद्द करना है क्योंकि मेरा राउटर खराब है, और जनवरी का बिल नहीं दूँगा।
+105B: 237 in, 23 out tokens, Rs 0.00295
+```
+
+Same call, forced into a language, which is what an audio note does with the language
+Saaras heard:
+
+```
+$ python3 -m kal "cancel my broadband, the router keeps dying, I am not paying for January" --language en-IN --opening
+Kal opens with, in English (en-IN): I need to cancel my broadband because the router keeps dying, and I am not paying for January.
+105B: 225 in, 21 out tokens, Rs 0.00277
+```
+
+About three paise a line, at Sarvam's published 105B prices (Rs 10 per million input
+tokens, Rs 25 per million output). If the 105B cannot be reached the call still goes
+out on the goal sentence, so a model hiccup does not take the phone call with it.
+
+**One honest limit.** Told which language to speak, the model speaks it: `--language
+en-IN` gives an English line, and an audio note gives the language Saaras heard, which
+is the path the demo takes. Left to decide for itself from a typed note, it reads the
+Hinglish one and answers in Devanagari Hindi, which is right, but a typed Tamil note
+came back in Hindi twice out of three tries. So the language is passed in whenever it
+is known, and the typed-note case is the one that needs the language named.
 
 What goes over the wire, from `kal/agents.py`:
 
@@ -289,6 +326,7 @@ kal/
   agents.py     the call itself, through Voice Agents
   cli.py        argument parsing and output
   clone.py      optional cloned voice for the reminder
+  dialogue.py   the 105B: what Kal says first, and what to say next
   decide.py     Prism: is this note a call at all, and what does it want?
   config.py     environment settings, both Sarvam keys
   goal.py       spoken request -> call goal
@@ -319,7 +357,7 @@ tests/
 - A Voice Agents workspace with a number behind it, so the call in `kal/agents.py` is one env file away from real.
 - One real call to a real call centre, with the webhook landing in `apply_report()` and the reference number coming back.
 - Run one real voice note through Saaras and keep the transcript as a fixture, one per language.
-- Wire the dialogue to the 105B model for the calls Voice Agents does not cover.
+- The IVR loop: `next_move()` with the menu text as the transcript, so Kal can pick the key itself when it is not going through Voice Agents.
 - A live link that shows one real call end to end.
 
 ## License
