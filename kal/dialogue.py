@@ -263,7 +263,9 @@ POINTS_SYSTEM = (
     "fault, a bill that is wrong, a place, and a request to cancel or refund are separate "
     "points when the person said them separately. Keep money amounts, months, dates, place "
     "names and plan names exactly as they were said. Never drop a point, never summarise, "
-    "never advise, and never add anything that is not in the note."
+    "never advise, and never add anything that is not in the note. The note may be in Hindi, "
+    "Hinglish or any other language: write the subject, the reason and every point in English "
+    "whatever language it came in, keeping names, amounts, months and places as they were said."
 )
 
 MAX_POINTS = 8
