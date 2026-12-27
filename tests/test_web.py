@@ -458,3 +458,39 @@ class PhotoTests(unittest.TestCase):
             status, body = self._post(b"x" * 2000)
         self.assertEqual(status, 429)
         self.assertIn("three reads", body["error"])
+
+
+class SurfaceTests(unittest.TestCase):
+    """The first screen is one input and one answer, and it names no machinery."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        with urllib.request.urlopen("http://127.0.0.1:%d/" % cls.port, timeout=10) as response:
+            cls.page = response.read().decode("utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def test_no_model_name_or_score_is_on_the_page(self):
+        for word in ("Prism", "105B", "Sarvam", "Saaras", "Bulbul", "Vision", "confidence"):
+            self.assertNotIn(word, self.page)
+
+    def test_the_controls_are_named_for_a_screen_reader(self):
+        self.assertIn('aria-label="Record your note"', self.page)
+        self.assertIn('aria-label="Or try a sample note"', self.page)
+        self.assertIn('aria-label="Or send a photo of a handwritten list"', self.page)
+
+    def test_the_controls_have_real_states(self):
+        for rule in ("button:hover", "button:active", "button:focus-visible", "button:disabled"):
+            self.assertIn(rule, self.page)
+        self.assertIn("#record.live", self.page)
+        self.assertIn("#record.loading", self.page)
+
+    def test_no_gradient_and_no_glow(self):
+        self.assertNotIn("gradient", self.page)
+        self.assertNotIn("box-shadow", self.page)
