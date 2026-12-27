@@ -36,7 +36,7 @@ dialling needs a phone number, which is the one thing still missing; see
 - `agent.md` is the instruction for the voice agent that makes the call, and the variables `kal/agents.py` fills in.
 - `tests/` covers the goal parser, the state model, the speech client, every language in the table, translation, transliteration, the Vision job loop, voice cloning, the Prism decision, the Voice Agents call and the IVR decisions, including the error paths.
 
-239 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
+233 tests pass. The speech, voice and dialogue tests use a stand-in transport, so they check the request we build and the errors we raise without spending a credit or uploading audio. One of them runs each of the ten Indian languages through all three models in a call.
 
 ## Sarvam products
 
@@ -303,10 +303,8 @@ names the subject, the reason and every point, and the goal parser shapes the ca
 There is no pre-recorded run behind the button, and nothing caps the length: chunks
 arrive every half second, the buffered data is asked for before the recorder stops,
 and the blob is built after the last chunk is in hand, so a twenty second note is
-twenty seconds and not six. If a recording does run past its audio and comes back
-with its first words spoken again at the end, `trim_repeated_opening()` cuts that
-tail in the transcription itself, so the repeat never reaches the goal, the points
-or the card.
+twenty seconds and not six. Nothing between Saaras and the line rewrites it: what
+the page prints is the transcription exactly as the model returned it.
 
 The transcript is shown once, the way the person speaks: a Hindi note comes back in
 Roman letters as Hinglish, and a note in any other language keeps its own script.
