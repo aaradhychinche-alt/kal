@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/", "destination": "/api/index" },
-    { "source": "/sample.wav", "destination": "/api/sample" }
+    { "source": "/jobs", "destination": "/api/index" },
+    { "source": "/sample.wav", "destination": "/api/index" },
+    { "source": "/api/:route", "destination": "/api/index" }
   ],
   "functions": {
     "api/**/*.py": {
