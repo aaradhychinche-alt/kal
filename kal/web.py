@@ -9,7 +9,13 @@ MediaRecorder, and posts the audio to /api/run, which is the same pipeline the C
 runs: Saaras hears the note twice (once in its own words, once in English), Prism
 decides whether it needs a call at all, and the goal parser turns it into an
 action, a subject and a reason. Nothing on this page is a recording of a previous
-run; the sample is offered as a separate button and says so on the tin.
+run; the sample is a file on disk, offered as a quiet corner link and labelled as
+a sample where its answer appears.
+
+Each visitor owns their state. The server sets a cookie on the first request and
+keys every note, job and call to it, so two visitors on the same address never see
+each other's note, and a fresh browser starts empty. Every note also becomes a job
+on /jobs, and jobs are rung one at a time in the order they were left.
 
 The page has one status line, because the question a stranger has is "what
 happened?". It moves through recording, reading, and then one of:
@@ -23,12 +29,16 @@ happened?". It moves through recording, reading, and then one of:
 
 Cost guard: the page spends Sarvam credits on every note (two speech calls and a
 Prism decision), so it is capped. Audio over 2 MB is refused before anything is
-sent, only three notes are accepted per ten minutes per address, and the sample is
-a file on disk rather than a fresh text-to-speech call each time.
+sent, only six notes are accepted per ten minutes per visitor, and the sample is a
+file on disk rather than a fresh text-to-speech call each time. The cap is per
+visitor and not per address, because on a host that puts every request behind one
+proxy address a per-address cap is really one cap shared by everybody.
 """
 
 import json
 import os
+import queue
+import re
 import threading
 import time
 import uuid
@@ -53,7 +63,7 @@ PORT = int(os.environ.get("KAL_PORT", "8000"))
 MAX_AUDIO_BYTES = 2 * 1024 * 1024
 # A phone photo of a page is a few megabytes, and Sarvam Vision also takes a PDF.
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
-MAX_RUNS_PER_WINDOW = 3
+MAX_RUNS_PER_WINDOW = 6
 WINDOW_SECONDS = 600
 
 AUDIO_TYPES = {
@@ -118,6 +128,104 @@ class Guard:
 GUARD = Guard()
 SESSIONS = {}
 SESSIONS_LOCK = threading.Lock()
+
+# One identity per visitor, carried in a cookie this server sets itself. A host
+# that puts every request behind one proxy address cannot tell two visitors apart
+# by address, so the cookie is the identity, and every piece of state below is
+# keyed by it. Nothing here is ever read for a visitor other than its owner.
+VISITOR_COOKIE = "kal_vid"
+VISITORS = {}
+VISITORS_LOCK = threading.RLock()
+
+# Every note becomes a job. Jobs run one at a time, oldest first, in the order
+# they were left, whoever left them.
+JOBS = queue.Queue()
+JOB_WORKER = {"started": False, "lock": threading.Lock()}
+
+
+def visitor_record(visitor):
+    """This visitor's own notes and jobs. Caller holds VISITORS_LOCK."""
+    return VISITORS.setdefault(visitor, {"jobs": []})
+
+
+def add_job(visitor, session_id, note, ask):
+    """A note becomes a job the moment it is read, so its owner can follow it."""
+    with VISITORS_LOCK:
+        record = visitor_record(visitor)
+        job = {
+            "id": str(len(record["jobs"]) + 1),
+            "session": session_id,
+            "note": note,
+            "ask": ask,
+            "number": "",
+            "status": "queued",
+            "reason": "",
+            "created": time.time(),
+            "updated": time.time(),
+        }
+        record["jobs"].append(job)
+    JOBS.put((visitor, job["id"]))
+    start_worker()
+    return dict(job)
+
+
+def find_job(visitor, job_id):
+    """Caller holds VISITORS_LOCK."""
+    for job in (VISITORS.get(visitor) or {}).get("jobs", []):
+        if job["id"] == job_id:
+            return job
+    return None
+
+
+def set_job(visitor, job_id, **changes):
+    if not job_id:
+        return None
+    with VISITORS_LOCK:
+        job = find_job(visitor, job_id)
+        if job is not None:
+            job.update(changes)
+            job["updated"] = time.time()
+            return dict(job)
+    return None
+
+
+def start_worker():
+    with JOB_WORKER["lock"]:
+        if JOB_WORKER["started"]:
+            return
+        threading.Thread(target=work_queue, name="kal-jobs", daemon=True).start()
+        JOB_WORKER["started"] = True
+
+
+def work_queue():
+    """One job at a time, oldest first. A bad job never stops the queue."""
+    while True:
+        visitor, job_id = JOBS.get()
+        try:
+            run_job(visitor, job_id)
+        except Exception as error:  # noqa: BLE001 - the queue outlives one job
+            set_job(visitor, job_id, status="failed", reason="the queue stopped on this job: %s" % error)
+        finally:
+            JOBS.task_done()
+
+
+def run_job(visitor, job_id):
+    """Ring the number for this job, or say honestly why it cannot be rung."""
+    job = set_job(visitor, job_id, status="calling", reason="")
+    if job is None:
+        return
+    status, answer = start_call(job["session"], job["number"])
+    if status == 404:
+        set_job(visitor, job_id, status="failed",
+                reason="this note is no longer in memory on the server that took it")
+        return
+    if answer.get("blocked"):
+        set_job(visitor, job_id, status="failed", reason=answer["blocked"])
+        return
+    if answer.get("state") == "failed":
+        set_job(visitor, job_id, status="failed", reason=answer.get("error") or "the call failed")
+        return
+    set_job(visitor, job_id, status="calling", reason="the call is running")
 
 
 def state_for(goal, decision=None):
@@ -292,6 +400,17 @@ def finish_call(payload):
                     apply_report(call_state, report)
                 except ValueError:
                     pass
+            owner = session.get("visitor", "")
+            job_id = session.get("job", "")
+        else:
+            owner, job_id = "", ""
+    if owner and job_id:
+        set_job(
+            owner,
+            job_id,
+            status="done" if report.connected else "failed",
+            reason=report.outcome or report.status or ("the call came back" if report.connected else "the call did not connect"),
+        )
     return report
 
 
@@ -323,6 +442,19 @@ PAGE = """<!doctype html>
   .top { position: absolute; inset: 0 0 auto 0; padding: 26px 28px; display: flex;
          align-items: center; justify-content: space-between; pointer-events: none; }
   .mark { font-size: 11px; letter-spacing: .34em; text-transform: uppercase; color: #7d858f; }
+  .top .corner { display: flex; align-items: center; gap: 20px; pointer-events: auto; }
+  .top .corner a, .top .corner .quiet { font: inherit; font-size: 10px; letter-spacing: .22em;
+         text-transform: uppercase; color: #4f565f; text-decoration: none; background: none;
+         border: 0; border-radius: 0; padding: 0; height: auto; cursor: pointer;
+         transition: color var(--d1) var(--ease); }
+  .top .corner a:hover, .top .corner .quiet:hover { color: #aab2bb; background: none; border: 0; }
+  .top .corner .quiet:active { background: none; transform: none; }
+  .top .corner .quiet:focus-visible { outline: 1px solid #6f7b88; outline-offset: 3px; }
+  .again { margin-top: 44px; display: flex; }
+  .again button { height: 40px; padding: 0; border-color: transparent; color: var(--muted);
+         letter-spacing: .18em; font-size: var(--t-2); }
+  .again button:hover { color: var(--ink); border-color: transparent; background: transparent; }
+  .again button:active { background: transparent; transform: none; }
   main { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
          justify-content: flex-start; width: 100%; max-width: 640px; margin: 0 auto;
          padding: 132px 28px 152px;
@@ -455,7 +587,7 @@ PAGE = """<!doctype html>
 </head>
 <body data-stage="idle">
 <canvas id="field" aria-hidden="true"></canvas>
-<header class="top"><span class="mark">Kal</span></header>
+<header class="top"><span class="mark">Kal</span><span class="corner"><a href="/jobs">Calls</a><button id="sample" class="quiet" aria-label="Or try a sample note">Sample</button></span></header>
 <main>
   <h1 id="lede">What are you putting off?</h1>
   <p class="sub" id="sub">Say it. Or send a photo of the list.</p>
@@ -465,6 +597,7 @@ PAGE = """<!doctype html>
   <div class="card hidden" id="card"></div>
   <div id="photoWrap"></div>
   <div id="callWrap"></div>
+  <div id="againWrap"></div>
   <div class="err" id="err"></div>
 </main>
 <footer class="strip">
@@ -472,7 +605,6 @@ PAGE = """<!doctype html>
   <div class="strip-inner">
     <button id="record" aria-label="Record your note"><span class="tag on" data-tag="speak">Speak</span><span class="tag" data-tag="stop">Stop</span><span class="tag" data-tag="reading">Reading</span></button>
     <div class="alts">
-      <button id="sample" class="ghost" aria-label="Or try a sample note">Sample</button>
       <button id="photo" class="ghost" aria-label="Or send a photo of a handwritten list">Photo</button>
     </div>
   </div>
@@ -490,6 +622,7 @@ const whyEl = document.getElementById('why');
 const linesEl = document.getElementById('lines');
 const cardEl = document.getElementById('card');
 const callWrap = document.getElementById('callWrap');
+const againWrap = document.getElementById('againWrap');
 const errEl = document.getElementById('err');
 const levelBar = document.querySelector('#level span');
 const field = document.getElementById('field');
@@ -898,6 +1031,33 @@ function setStatus(state, text, why) {
 
 function answered(on) {
   document.body.classList.toggle('answered', !!on);
+  if (on) showAgain(); else againWrap.innerHTML = '';
+}
+
+// One way back to the empty page, in the same quiet voice as everything else.
+function showAgain() {
+  againWrap.innerHTML = '';
+  const button = document.createElement('button');
+  button.id = 'again';
+  button.type = 'button';
+  button.textContent = 'Start over';
+  button.addEventListener('click', startOver);
+  againWrap.appendChild(button);
+}
+
+function startOver() {
+  if (watcher) { clearInterval(watcher); watcher = null; }
+  sessionId = null;
+  lastResult = null;
+  stopMeter();
+  clearOutput();
+  busy(false);
+  recordBtn.disabled = false;
+  recordBtn.classList.remove('loading');
+  setLabel('speak');
+  setStage('idle');
+  fieldLevel(0);
+  recordBtn.focus();
 }
 
 function busy(on) {
@@ -1254,6 +1414,142 @@ clearOutput();
 """
 
 
+JOBS_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a0b0c">
+<title>Kal calls</title>
+<style>
+  :root { --bg: #0a0b0c; --ink: #f2f4f7; --body: #cfd5dc; --muted: #79818b;
+          --faint: #565e68; --line: #171a1e;
+          --d1: 120ms; --d2: 220ms; --ease: cubic-bezier(.2, .65, .25, 1); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: #eceff3;
+         font: 16px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  .top { padding: 26px 28px; display: flex; align-items: center; justify-content: space-between; }
+  .mark { font-size: 11px; letter-spacing: .34em; text-transform: uppercase; color: #7d858f; }
+  .top a { font-size: 10px; letter-spacing: .22em; text-transform: uppercase;
+           color: #4f565f; text-decoration: none; transition: color var(--d1) var(--ease); }
+  .top a:hover { color: #aab2bb; }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 28px 120px; }
+  h1 { margin: 0; font-size: clamp(26px, 4.4vw, 36px); font-weight: 400;
+       letter-spacing: -.02em; color: #f3f5f8; }
+  .sub { margin: 12px 0 0; color: var(--muted); font-size: 15px; max-width: 48em; }
+  .jobs { margin-top: 44px; border-top: 1px solid var(--line); }
+  .job { border-bottom: 1px solid #131619; padding: 20px 0; display: grid;
+         grid-template-columns: 56px 1fr; gap: 18px; animation: rise 260ms var(--ease) both; }
+  .num { font-size: 11px; letter-spacing: .2em; text-transform: uppercase;
+         color: var(--faint); padding-top: 3px; }
+  .status { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #8b939e; }
+  .status[data-s="failed"] { color: #c8746a; }
+  .status[data-s="done"] { color: #aab2bb; }
+  .when { color: var(--faint); font-size: 12px; margin-left: 10px; letter-spacing: .04em;
+          text-transform: none; }
+  .note { margin-top: 8px; font-size: 17px; color: var(--body); }
+  .rows { margin-top: 12px; display: grid; gap: 0 40px; }
+  .row { display: grid; grid-template-columns: 84px 1fr; gap: 14px; padding: 7px 0;
+         border-top: 1px solid #131619; font-size: 14px; }
+  .row span:first-child { color: #6b7280; }
+  .row span:last-child { color: var(--body); }
+  .empty { padding: 28px 0; color: var(--faint); font-size: 15px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { * { animation-duration: 1ms !important; } }
+  @media (min-width: 820px) { .rows { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 520px) { main { padding: 24px 20px 96px; } .top { padding: 20px; } }
+</style>
+</head>
+<body>
+<header class="top"><span class="mark">Kal</span><a href="/">Leave a note</a></header>
+<main>
+  <h1>Calls</h1>
+  <p class="sub">Every note becomes a job. They run one at a time, in the order they were left.
+     This page shows only the notes left in this browser.</p>
+  <div class="jobs" id="jobs"><div class="empty">Nothing yet.</div></div>
+</main>
+<script>
+const list = document.getElementById('jobs');
+let shown = '';
+
+function when(stamp) {
+  if (!stamp) return '';
+  const date = new Date(stamp * 1000);
+  return date.toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' });
+}
+
+function render(jobs) {
+  const signature = JSON.stringify(jobs);
+  if (signature === shown) return;
+  shown = signature;
+  list.innerHTML = '';
+  if (!jobs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nothing yet. Leave a note and it appears here.';
+    list.appendChild(empty);
+    return;
+  }
+  jobs.slice().reverse().forEach(function (job) {
+    const row = document.createElement('div');
+    row.className = 'job';
+    const num = document.createElement('div');
+    num.className = 'num';
+    num.textContent = '#' + job.id;
+    const body = document.createElement('div');
+    const status = document.createElement('div');
+    status.className = 'status';
+    status.dataset.s = job.status || '';
+    status.textContent = job.status || 'queued';
+    const stamp = document.createElement('span');
+    stamp.className = 'when';
+    stamp.textContent = when(job.created);
+    status.appendChild(stamp);
+    body.appendChild(status);
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.textContent = job.note || '';
+    body.appendChild(note);
+    const grid = document.createElement('div');
+    grid.className = 'rows';
+    [['the ask', job.ask], ['ringing', job.number || 'no number yet'], ['reason', job.reason]]
+      .forEach(function (pair) {
+        if (!pair[1]) return;
+        const line = document.createElement('div');
+        line.className = 'row';
+        const key = document.createElement('span');
+        key.textContent = pair[0];
+        const value = document.createElement('span');
+        value.textContent = pair[1];
+        line.appendChild(key);
+        line.appendChild(value);
+        grid.appendChild(line);
+      });
+    body.appendChild(grid);
+    row.appendChild(num);
+    row.appendChild(body);
+    list.appendChild(row);
+  });
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/jobs', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    render(data.jobs || []);
+  } catch (e) { /* keep trying */ }
+}
+
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Kal"
 
@@ -1263,6 +1559,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        visitor = getattr(self, "_new_visitor", "")
+        if visitor:
+            self.send_header(
+                "Set-Cookie",
+                "%s=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax" % (VISITOR_COOKIE, visitor),
+            )
         if close:
             self.send_header("Connection", "close")
             self.close_connection = True
@@ -1271,6 +1573,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, status, payload):
         self._send(status, json.dumps(payload), "application/json")
+
+    def _visitor(self):
+        """Who this is: the cookie if they have one, a fresh identity if not.
+
+        The identity is set once and kept for a year. Two visitors on the same
+        proxy address have different cookies, which is the only thing that keeps
+        one visitor's note out of another's page.
+        """
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == VISITOR_COOKIE and re.fullmatch(r"[0-9a-f]{32}", value or ""):
+                return value
+        visitor = uuid.uuid4().hex
+        self._new_visitor = visitor
+        return visitor
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -1288,11 +1606,21 @@ class Handler(BaseHTTPRequestHandler):
             with open(SAMPLE_PATH, "rb") as handle:
                 self._send(200, handle.read(), "audio/wav")
             return
+        if parsed.path == "/jobs":
+            self._send(200, JOBS_PAGE, "text/html; charset=utf-8")
+            return
+        if parsed.path == "/api/jobs":
+            visitor = self._visitor()
+            with VISITORS_LOCK:
+                jobs = [dict(job) for job in (VISITORS.get(visitor) or {}).get("jobs", [])]
+            self._json(200, {"jobs": jobs})
+            return
         if parsed.path == "/api/state":
             session_id = (parse_qs(parsed.query).get("session") or [""])[0]
+            visitor = self._visitor()
             with SESSIONS_LOCK:
                 session = SESSIONS.get(session_id)
-                if session is None:
+                if session is None or session.get("visitor") != visitor:
                     self._json(404, {"error": "no such note"})
                     return
                 self._json(200, dict(session["call"], state=session["call"].get("state", session["state"])))
@@ -1317,9 +1645,26 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json(400, {"error": "not json"})
                 return
-            status, answer = start_call(
-                str(body.get("session") or ""), str(body.get("to") or "")
-            )
+            visitor = self._visitor()
+            session_id = str(body.get("session") or "")
+            to_number = str(body.get("to") or "")
+            with SESSIONS_LOCK:
+                session = SESSIONS.get(session_id)
+                owned = session is not None and session.get("visitor") == visitor
+                job_id = (session or {}).get("job", "")
+            if not owned:
+                self._json(404, {"error": "that note is not on this page any more"})
+                return
+            status, answer = start_call(session_id, to_number)
+            if job_id:
+                if answer.get("blocked"):
+                    set_job(visitor, job_id, number=to_number, status="failed", reason=answer["blocked"])
+                elif answer.get("state") == "failed":
+                    set_job(visitor, job_id, number=to_number, status="failed",
+                            reason=answer.get("error") or "the call failed")
+                elif answer.get("state") == "calling":
+                    set_job(visitor, job_id, number=to_number, status="calling",
+                            reason="the call is running")
             self._json(status, answer)
             return
 
@@ -1344,9 +1689,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(photo) < 1000:
                 self._json(400, {"error": "that file was empty"})
                 return
-            client = self.client_address[0]
-            if not GUARD.allow(client):
-                wait = GUARD.retry_after(client)
+            visitor = self._visitor()
+            if not GUARD.allow(visitor):
+                wait = GUARD.retry_after(visitor)
                 self._json(
                     429,
                     {"error": "three reads every ten minutes is the limit here; try again in %d seconds" % wait},
@@ -1407,10 +1752,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "that recording was empty"})
             return
 
-        client = self.client_address[0]
-        if not GUARD.allow(client):
-            wait = GUARD.retry_after(client)
-            self._json(429, {"error": "three notes every ten minutes is the limit here; try again in %d seconds" % wait})
+        visitor = self._visitor()
+        if not GUARD.allow(visitor):
+            wait = GUARD.retry_after(visitor)
+            self._json(429, {"error": "six notes every ten minutes is the limit here; try again in %d seconds" % wait})
             return
 
         path = os.path.join("/tmp", "kal-note-%s.%s" % (uuid.uuid4().hex, suffix))
@@ -1444,8 +1789,14 @@ class Handler(BaseHTTPRequestHandler):
                 "call_state": CallState(goal=answer["goal"]["sentence"]),
                 "call": {"state": answer["state"]},
                 "created": time.time(),
+                "visitor": visitor,
+                "job": "",
             }
+        job = add_job(visitor, session_id, answer["transcript"]["primary"], answer["goal"]["sentence"])
+        with SESSIONS_LOCK:
+            SESSIONS[session_id]["job"] = job["id"]
         answer["session"] = session_id
+        answer["job"] = job["id"]
         self._json(200, answer)
 
     def log_message(self, fmt, *args):

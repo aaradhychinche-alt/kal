@@ -1,3 +1,4 @@
+import http.cookiejar
 import json
 import threading
 import unittest
@@ -226,8 +227,14 @@ class ServerTests(unittest.TestCase):
         cls.server.shutdown()
 
     def setUp(self):
-        web.GUARD = web.Guard(max_runs=3, window=600)
+        web.GUARD = web.Guard(max_runs=web.MAX_RUNS_PER_WINDOW, window=600)
         web.SESSIONS.clear()
+        with web.VISITORS_LOCK:
+            web.VISITORS.clear()
+        # A browser keeps its cookie; this client has to as well, or every request
+        # would arrive as a brand-new visitor with its own empty state.
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def _post(self, path, body, content_type="audio/webm"):
         request = urllib.request.Request(
@@ -235,10 +242,22 @@ class ServerTests(unittest.TestCase):
         )
         request.add_header("Content-Type", content_type)
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with self.opener.open(request, timeout=10) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read().decode("utf-8"))
+
+    def _get(self, path):
+        try:
+            with self.opener.open("http://127.0.0.1:%d%s" % (self.port, path), timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+    def _second_visitor(self):
+        """Another person: a different cookie jar, and nothing else in common."""
+        jar = http.cookiejar.CookieJar()
+        return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
     def test_the_page_loads_and_has_no_sample_autoplay(self):
         with urllib.request.urlopen("http://127.0.0.1:%d/" % self.port, timeout=10) as response:
@@ -276,13 +295,13 @@ class ServerTests(unittest.TestCase):
                      "ready": True},
         }
         with mock.patch.object(web, "read_note", return_value=dict(answer)):
-            for _ in range(3):
+            for _ in range(web.MAX_RUNS_PER_WINDOW):
                 status, body = self._post("/api/run", b"x" * 2000)
                 self.assertEqual(status, 200)
                 self.assertIn("session", body)
             status, body = self._post("/api/run", b"x" * 2000)
         self.assertEqual(status, 429)
-        self.assertIn("three notes", body["error"])
+        self.assertIn("six notes", body["error"])
 
     def test_a_finished_call_moves_the_page_to_completed(self):
         answer = {
@@ -311,10 +330,8 @@ class ServerTests(unittest.TestCase):
         status, body = self._post("/api/webhook", json.dumps(webhook).encode(), "application/json")
         self.assertEqual(status, 200)
 
-        with urllib.request.urlopen(
-            "http://127.0.0.1:%d/api/state?session=%s" % (self.port, session_id), timeout=10
-        ) as response:
-            state = json.loads(response.read().decode("utf-8"))
+        status, state = self._get("/api/state?session=%s" % session_id)
+        self.assertEqual(status, 200)
         self.assertEqual(state["state"], "completed")
         self.assertEqual(state["reference"], "BRD-77120")
         self.assertEqual(state["outcome"], "cancellation booked")
@@ -364,6 +381,106 @@ class ServerTests(unittest.TestCase):
         self.assertIn("SARVAM_VOICE_API_KEY", body["blocked"])
         self.assertIn("phone number", body["blocked"])
 
+    # --- one visitor's note is never another visitor's note -----------------
+
+    def _answer(self):
+        return {
+            "state": "ready",
+            "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
+            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
+            "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
+            "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
+                     "points": ["the January bill is wrong"],
+                     "sentence": "Kal will call to cancel the broadband.",
+                     "brief": "Kal will call to cancel the broadband.",
+                     "ready": True},
+        }
+
+    def _leave_a_note(self):
+        with mock.patch.object(web, "read_note", return_value=self._answer()):
+            return self._post("/api/run", b"x" * 2000)
+
+    def test_a_visitor_is_given_their_own_identity(self):
+        self._leave_a_note()
+        cookies = [cookie for cookie in self.jar if cookie.name == web.VISITOR_COOKIE]
+        self.assertEqual(len(cookies), 1)
+        self.assertRegex(cookies[0].value, r"^[0-9a-f]{32}$")
+
+    def test_one_visitors_note_is_invisible_to_another(self):
+        status, body = self._leave_a_note()
+        self.assertEqual(status, 200)
+        other = self._second_visitor()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            other.open("http://127.0.0.1:%d/api/state?session=%s" % (self.port, body["session"]), timeout=10)
+        self.assertEqual(caught.exception.code, 404)
+        with other.open("http://127.0.0.1:%d/api/jobs" % self.port, timeout=10) as response:
+            jobs = json.loads(response.read().decode("utf-8"))["jobs"]
+        self.assertEqual(jobs, [])
+
+    def test_a_second_visitor_cannot_ring_the_first_visitors_note(self):
+        _, body = self._leave_a_note()
+        other = self._second_visitor()
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/api/call" % self.port,
+            data=json.dumps({"session": body["session"], "to": "+918041234567"}).encode(),
+            method="POST",
+        )
+        request.add_header("Content-Type", "application/json")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            other.open(request, timeout=10)
+        self.assertEqual(caught.exception.code, 404)
+
+    def test_every_note_becomes_a_job_with_its_own_status(self):
+        self._leave_a_note()
+        status, body = self._get("/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["jobs"]), 1)
+        job = body["jobs"][0]
+        self.assertEqual(job["note"], CANCEL)
+        self.assertIn("broadband", job["ask"])
+        self.assertIn(job["status"], ("queued", "calling", "failed", "done"))
+
+    def test_the_job_list_survives_a_reload_for_the_same_visitor(self):
+        self._leave_a_note()
+        self._get("/api/jobs")
+        status, body = self._get("/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["jobs"]), 1)
+
+    def test_a_job_with_no_number_fails_with_the_reason(self):
+        self._leave_a_note()
+        job = None
+        for _ in range(40):
+            _, body = self._get("/api/jobs")
+            job = body["jobs"][0]
+            if job["status"] not in ("queued", "calling"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("which number to ring", job["reason"])
+
+    def test_the_jobs_page_is_served(self):
+        with urllib.request.urlopen("http://127.0.0.1:%d/jobs" % self.port, timeout=10) as response:
+            page = response.read().decode("utf-8")
+        self.assertEqual(response.status, 200)
+        self.assertIn("Every note becomes a job", page)
+        self.assertIn("/api/jobs", page)
+
+    def test_the_note_limit_belongs_to_the_visitor_not_the_address(self):
+        with mock.patch.object(web, "read_note", return_value=self._answer()):
+            for _ in range(web.MAX_RUNS_PER_WINDOW):
+                status, _ = self._post("/api/run", b"x" * 2000)
+                self.assertEqual(status, 200)
+            status, body = self._post("/api/run", b"x" * 2000)
+            self.assertEqual(status, 429)
+            other = self._second_visitor()
+            request = urllib.request.Request(
+                "http://127.0.0.1:%d/api/run" % self.port, data=b"x" * 2000, method="POST"
+            )
+            request.add_header("Content-Type", "audio/webm")
+            with other.open(request, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -385,6 +502,8 @@ class PhotoTests(unittest.TestCase):
 
     def setUp(self):
         web.GUARD = web.Guard(max_runs=3, window=600)
+        jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
     def _post(self, body, content_type="image/jpeg"):
         request = urllib.request.Request(
@@ -392,7 +511,7 @@ class PhotoTests(unittest.TestCase):
         )
         request.add_header("Content-Type", content_type)
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with self.opener.open(request, timeout=10) as response:
                 return response.status, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read().decode("utf-8"))
@@ -490,6 +609,19 @@ class SurfaceTests(unittest.TestCase):
             self.assertIn(rule, self.page)
         self.assertIn("#record.live", self.page)
         self.assertIn("#record.loading", self.page)
+
+    def test_the_sample_is_a_corner_control_and_not_in_the_strip(self):
+        strip = self.page.split('<footer class="strip">', 1)[1].split("</footer>", 1)[0]
+        self.assertNotIn('id="sample"', strip)
+        self.assertIn('id="sample"', self.page)
+        self.assertIn('aria-label="Or try a sample note"', self.page)
+        self.assertIn('href="/jobs"', self.page)
+        self.assertIn('aria-label="Or send a photo of a handwritten list"', strip)
+
+    def test_there_is_a_way_back_to_an_empty_page(self):
+        self.assertIn("Start over", self.page)
+        self.assertIn("function startOver", self.page)
+        self.assertIn("againWrap", self.page)
 
     def test_no_gradient_and_no_glow(self):
         self.assertNotIn("gradient", self.page)
