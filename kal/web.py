@@ -505,7 +505,7 @@ function setStage(name) {
   document.body.dataset.stage = name;
   if (name === 'reading') fieldLevel(0.35);
   else if (name === 'answered' || name === 'idle') fieldLevel(0);
-  fieldAlphaTarget = (name === 'answered') ? 0.26 : 0.4;
+  fieldAlphaTarget = (name === 'answered') ? 0.1 : 0.17;
   if (gl) startField();
 }
 
@@ -543,8 +543,8 @@ function stageIn() {
 // drawn with WebGL. Flat and still with no sound, rising with the microphone
 // while the note is spoken, settling once when the answer lands. Monochrome,
 // matte, one ink, and quiet enough to sit under the text.
-const FIELD_COLS = 24;
-const FIELD_ROWS = 13;
+const FIELD_COLS = 14;
+const FIELD_ROWS = 8;
 const FIELD_GAP = 0.8;
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 let gl = null;
@@ -556,9 +556,14 @@ let fieldLast = 0;
 let fieldTime = 0;
 let fieldLevelNow = 0;
 let fieldLevelTarget = 0;
-let fieldAlphaNow = 0.4;
-let fieldAlphaTarget = 0.4;
+let fieldAlphaNow = 0.17;
+let fieldAlphaTarget = 0.17;
 const fieldHeights = new Float32Array(FIELD_COLS);
+let fieldProj = null;
+let meterAnalyser = null;
+let meterData = null;
+let meterTick = 0;
+let levelBarShown = 0;
 const fieldPointer = { x: 0, y: 0, tx: 0, ty: 0 };
 
 const FIELD_VERT = [
@@ -592,11 +597,12 @@ const FIELD_VERT = [
 const FIELD_FRAG = [
   'precision mediump float;',
   'uniform vec3 uInk;',
+  'uniform vec3 uBack;',
   'uniform float uAlpha;',
   'varying float vLight;',
   'varying float vFade;',
   'void main() {',
-  '  gl_FragColor = vec4(uInk * vLight, uAlpha * vFade);',
+  '  gl_FragColor = vec4(mix(uBack, uInk * vLight, uAlpha * vFade), 1.0);',
   '}'
 ].join(String.fromCharCode(10));
 
@@ -679,7 +685,7 @@ function fieldGeometry() {
 function initField() {
   if (!field) return false;
   try {
-    gl = field.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: false });
+    gl = field.getContext('webgl', { antialias: false, alpha: false, depth: true, powerPreference: 'low-power' });
   } catch (e) {
     gl = null;
   }
@@ -727,15 +733,16 @@ function initField() {
     gap: gl.getUniformLocation(fieldProgram, 'uGap'),
     centre: gl.getUniformLocation(fieldProgram, 'uCentre'),
     ink: gl.getUniformLocation(fieldProgram, 'uInk'),
+    back: gl.getUniformLocation(fieldProgram, 'uBack'),
     alpha: gl.getUniformLocation(fieldProgram, 'uAlpha')
   };
   gl.uniform1f(fieldUniforms.gap, FIELD_GAP);
   gl.uniform2f(fieldUniforms.centre, (FIELD_COLS - 1) / 2, (FIELD_ROWS - 1) / 2);
   gl.uniform3f(fieldUniforms.ink, 0.93, 0.94, 0.96);
+  gl.uniform3f(fieldUniforms.back, 0.039, 0.043, 0.047);
   gl.uniform1f(fieldUniforms.alpha, fieldAlphaNow);
   gl.enable(gl.DEPTH_TEST);
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disable(gl.BLEND);
 
   field.addEventListener('webglcontextlost', function (event) {
     event.preventDefault();
@@ -749,24 +756,29 @@ function initField() {
 
 function sizeField() {
   if (!gl) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  field.width = Math.floor(window.innerWidth * dpr);
-  field.height = Math.floor(window.innerHeight * dpr);
+  // A background at a few percent contrast does not need native pixels: render at
+  // 65% of the CSS size and let the compositor scale it up. This is the biggest
+  // single cost saving on a retina laptop.
+  const scale = 0.55;
+  field.width = Math.max(1, Math.floor(window.innerWidth * scale));
+  field.height = Math.max(1, Math.floor(window.innerHeight * scale));
+  fieldProj = null;
 }
 
 function renderField() {
   if (!gl || !fieldProgram) return;
   gl.viewport(0, 0, field.width, field.height);
-  gl.clearColor(0, 0, 0, 0);
+  gl.clearColor(0.039, 0.043, 0.047, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(fieldProgram);
 
   const eye = [fieldPointer.x * 2.1, 5.2 + fieldPointer.y * 1.2, 10.2];
-  const view = mat4LookAt(eye, [0, 2.35, 0], [0, 1, 0]);
-  const aspect = field.height ? field.width / field.height : 1;
-  const proj = mat4Perspective(40 * Math.PI / 180, aspect, 0.1, 40);
-  gl.uniformMatrix4fv(fieldUniforms.view, false, view);
-  gl.uniformMatrix4fv(fieldUniforms.proj, false, proj);
+  gl.uniformMatrix4fv(fieldUniforms.view, false, mat4LookAt(eye, [0, 2.35, 0], [0, 1, 0]));
+  if (!fieldProj) {
+    const aspect = field.height ? field.width / field.height : 1;
+    fieldProj = mat4Perspective(40 * Math.PI / 180, aspect, 0.1, 40);
+    gl.uniformMatrix4fv(fieldUniforms.proj, false, fieldProj);
+  }
 
   for (let c = 0; c < FIELD_COLS; c++) {
     const wave = 0.5 + 0.5 * Math.sin(fieldTime * 2.4 - c * 0.55);
@@ -782,12 +794,28 @@ function fieldTick(now) {
   const dt = Math.min(0.05, (now - fieldLast) / 1000 || 0.016);
   fieldLast = now;
   fieldTime += dt;
+  if (meterAnalyser && (meterTick++ % 2 === 0)) {
+    meterAnalyser.getByteTimeDomainData(meterData);
+    let sum = 0;
+    for (let i = 0; i < meterData.length; i++) {
+      const v = (meterData[i] - 128) / 128;
+      sum += v * v;
+    }
+    const rms = Math.min(1, Math.sqrt(sum / meterData.length) * 3.4);
+    fieldLevelTarget = rms;
+    const shown = Math.round((0.04 + rms * 0.96) * 100) / 100;
+    if (Math.abs(shown - levelBarShown) > 0.015) {
+      levelBar.style.transform = 'scaleX(' + shown + ')';
+      levelBarShown = shown;
+    }
+  }
   fieldLevelNow += (fieldLevelTarget - fieldLevelNow) * Math.min(1, dt * 6);
   fieldAlphaNow += (fieldAlphaTarget - fieldAlphaNow) * Math.min(1, dt * 3);
   fieldPointer.x += (fieldPointer.tx - fieldPointer.x) * Math.min(1, dt * 4);
   fieldPointer.y += (fieldPointer.ty - fieldPointer.y) * Math.min(1, dt * 4);
   renderField();
-  const busy = Math.abs(fieldLevelTarget - fieldLevelNow) > 0.002 || fieldLevelTarget > 0.004 ||
+  const busy = !!meterAnalyser ||
+               Math.abs(fieldLevelTarget - fieldLevelNow) > 0.002 || fieldLevelTarget > 0.004 ||
                Math.abs(fieldAlphaTarget - fieldAlphaNow) > 0.002 ||
                Math.abs(fieldPointer.tx - fieldPointer.x) > 0.001 ||
                Math.abs(fieldPointer.ty - fieldPointer.y) > 0.001;
@@ -837,33 +865,28 @@ function startMeter(stream) {
     mic = new AudioCtx();
     const source = mic.createMediaStreamSource(stream);
     const analyser = mic.createAnalyser();
-    analyser.fftSize = 512;
+    analyser.fftSize = 128;
     source.connect(analyser);
-    const data = new Uint8Array(analyser.fftSize);
-    const loop = function () {
-      analyser.getByteTimeDomainData(data);
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) {
-        const v = (data[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.4);
-      levelBar.style.transform = 'scaleX(' + (0.04 + rms * 0.96).toFixed(3) + ')';
-      fieldLevel(rms);
-      if (mic) window.requestAnimationFrame(loop);
-    };
-    loop();
+    meterData = new Uint8Array(analyser.fftSize);
+    meterAnalyser = analyser;
+    meterTick = 0;
+    startField();
   } catch (e) {
     mic = null;
   }
 }
 
 function stopMeter() {
+  meterAnalyser = null;
+  meterData = null;
   if (mic) {
     try { mic.close(); } catch (e) { /* already closed */ }
     mic = null;
   }
-  if (levelBar) levelBar.style.transform = 'scaleX(0)';
+  if (levelBar && levelBarShown !== 0) {
+    levelBar.style.transform = 'scaleX(0)';
+    levelBarShown = 0;
+  }
 }
 
 function setStatus(state, text, why) {
