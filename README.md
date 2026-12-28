@@ -38,9 +38,11 @@ Not working, or not proven:
 
 ![The page on a desktop, before anything is said](docs/page-idle.png)
 
-![A real note after it went through Saaras, Prism and the 105B: the ask, and all seven points](docs/page-result.png)
+![A real note after it went through Saaras, Prism and the 105B: the verdict, the transcript, the ask, and every point](docs/page-result.png)
 
-![The same result on a phone, with the number to ring and the call control](docs/page-call.png)
+![The same result on a phone](docs/page-phone.png)
+
+The page moves rather than swapping: the control answers a press, the question dims while the microphone is open, a hairline crosses the page while the note is being read, and the answer arrives a line at a time. A twenty second recording of a real press and a real result is in [docs/motion.mp4](docs/motion.mp4).
 
 ## The Sarvam products in this pipeline
 

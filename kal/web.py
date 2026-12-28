@@ -308,8 +308,15 @@ PAGE = """<!doctype html>
     --faint: #565e68; --line: #171a1e; --line-strong: #2b3138;
     --t-2: 10px; --t-1: 11px; --t0: 13px; --t1: 15px; --t2: 17px; --t3: 19px;
     --t4: clamp(28px, 5.4vw, 42px);
+    /* one timing scale and one easing curve, used everywhere on this page */
+    --d1: 120ms; --d2: 220ms; --d3: 380ms; --d4: 640ms;
+    --ease: cubic-bezier(.2, .65, .25, 1);
   }
   * { box-sizing: border-box; }
+  #field { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0;
+           pointer-events: none; }
+  main, .strip { position: relative; z-index: 1; }
+  .top { z-index: 1; }
   body { margin: 0; min-height: 100%; background: #0a0b0c; color: #eceff3;
          font: 16px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
          -webkit-font-smoothing: antialiased; }
@@ -318,15 +325,36 @@ PAGE = """<!doctype html>
   .mark { font-size: 11px; letter-spacing: .34em; text-transform: uppercase; color: #7d858f; }
   main { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
          justify-content: flex-start; width: 100%; max-width: 640px; margin: 0 auto;
-         padding: 132px 28px 152px; }
-  body:not(.answered) main { justify-content: center; padding-top: 104px; }
+         padding: 132px 28px 152px;
+         transition: max-width var(--d3) var(--ease), padding-top var(--d3) var(--ease); }
+  body:not(.answered) main { padding-top: clamp(96px, 24vh, 208px); }
+  body.answered main { max-width: 1080px; }
   h1 { margin: 0; font-size: var(--t4); font-weight: 400; letter-spacing: -.02em;
-       line-height: 1.14; color: #f3f5f8; }
-  .sub { margin: 14px 0 0; color: var(--muted); font-size: var(--t1); }
-  body.answered #lede, body.answered #sub { display: none; }
-  #status { display: none; border-top: 1px solid #171a1e; padding-top: 16px; font-size: 11px;
-            letter-spacing: .2em; text-transform: uppercase; color: #8b939e; }
-  #status.on { display: block; }
+       line-height: 1.14; color: #f3f5f8; max-height: 3.2em; overflow: hidden;
+       transition: opacity var(--d2) var(--ease), transform var(--d2) var(--ease),
+                   max-height var(--d3) var(--ease); }
+  .sub { margin: 14px 0 0; color: var(--muted); font-size: var(--t1); max-height: 3em;
+         overflow: hidden; transition: opacity var(--d2) var(--ease),
+         max-height var(--d3) var(--ease), margin var(--d3) var(--ease); }
+  body[data-stage="listening"] #lede, body[data-stage="reading"] #lede { opacity: .38;
+         transform: translateY(-6px); }
+  body[data-stage="listening"] .sub, body[data-stage="reading"] .sub { opacity: .45; }
+  body.answered #lede { opacity: 0; max-height: 0; transform: translateY(-10px); }
+  body.answered #sub { opacity: 0; max-height: 0; margin-top: 0; }
+  #status { border-top: 1px solid #171a1e; padding-top: 0; font-size: 11px;
+            letter-spacing: .2em; text-transform: uppercase; color: #8b939e;
+            opacity: 0; max-height: 0; overflow: hidden;
+            transition: opacity var(--d2) var(--ease), max-height var(--d3) var(--ease),
+                        padding-top var(--d3) var(--ease); }
+  #status.on { opacity: 1; max-height: 200px; padding-top: 16px; }
+  body.answered #status { font-size: 14px; letter-spacing: .16em; }
+  #statusText { display: block; transition: font-size var(--d3) var(--ease); }
+  .work { display: none; position: relative; height: 1px; margin-top: 16px; overflow: hidden;
+          background: #14171a; }
+  body[data-stage="reading"] .work { display: block; }
+  .work::after { content: ""; position: absolute; top: 0; left: 0; width: 22%; height: 1px;
+                 background: #aeb6c0; animation: travel 1500ms var(--ease) infinite; }
+  @keyframes travel { from { transform: translateX(-100%); } to { transform: translateX(455%); } }
   #why { display: block; margin-top: 8px; font-size: 14px; letter-spacing: 0;
          text-transform: none; color: #6b7280; }
   #why:empty { display: none; }
@@ -336,12 +364,22 @@ PAGE = """<!doctype html>
   .card { margin-top: 32px; border-top: 1px solid #171a1e; padding-top: 18px; }
   .card.hidden { display: none; }
   .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
-  .rows { margin-top: 12px; }
-  .row { display: grid; grid-template-columns: 84px 1fr; gap: 16px; padding: 7px 0; font-size: 15px; }
+  .rows { margin-top: 12px; display: grid; gap: 0 56px; }
+  .row { display: grid; grid-template-columns: 84px 1fr; gap: 16px; padding: 9px 0;
+         border-top: 1px solid #131619; font-size: 15px; }
   .row span:first-child { color: #6b7280; }
   .row span:last-child { color: #cfd5dc; }
   .points { list-style: none; margin: 14px 0 0; padding: 0; }
-  .points li { padding: 13px 0; border-top: 1px solid #131619; font-size: var(--t2); color: var(--body); }
+  .points li { padding: 13px 0; border-top: 1px solid #131619; font-size: var(--t2); color: var(--body);
+               break-inside: avoid; }
+  @media (min-width: 820px) {
+    .rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .points { columns: 2; column-gap: 56px; }
+    .line .said { font-size: 19px; max-width: 46em; }
+    body.answered #status { font-size: 15px; }
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+  .stage { animation: rise var(--d3) var(--ease) both; }
   .hint { color: #6b7280; font-size: 13px; margin-top: 5px; }
   .err { margin-top: 22px; color: #c8746a; font-size: 14px; white-space: pre-wrap; }
   .call { margin-top: 34px; border-top: 1px solid #171a1e; padding-top: 18px; }
@@ -353,17 +391,26 @@ PAGE = """<!doctype html>
   .call input:hover { border-bottom-color: #333a42; }
   .call input:focus { outline: none; border-bottom-color: #6f7b88; }
   .call button { margin-top: 18px; }
-  .strip { position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; align-items: center;
+  .level { display: flex; align-items: center; justify-content: center; width: 100%;
+           max-width: 640px; height: 1px; margin: 0 auto 12px; opacity: 0;
+           transition: opacity var(--d2) var(--ease); }
+  .level span { display: block; width: 100%; height: 1px; background: #ece8e0;
+                transform: scaleX(0); transform-origin: 50% 50%; }
+  body[data-stage="listening"] .level { opacity: .85; }
+  .strip { position: fixed; inset: auto 0 0 0; display: flex; flex-direction: column;
+           gap: 0; align-items: center;
            padding: 14px 0 calc(14px + env(safe-area-inset-bottom));
-           justify-content: center;
+           justify-content: center; transition: padding-top var(--d2) var(--ease);
            background: rgba(10, 11, 12, .9);
            -webkit-backdrop-filter: blur(20px) saturate(120%);
            backdrop-filter: blur(20px) saturate(120%); border-top: 1px solid #171a1e; }
   button { font: inherit; color: var(--body); background: transparent; border: 1px solid var(--line-strong);
            border-radius: 2px; padding: 0 20px; height: 50px; cursor: pointer;
            font-size: var(--t-1); letter-spacing: .18em; text-transform: uppercase;
-           transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+           transition: background-color var(--d1) var(--ease), border-color var(--d1) var(--ease),
+                       color var(--d1) var(--ease), transform var(--d1) var(--ease);
            -webkit-appearance: none; appearance: none; }
+  button:active { transform: translateY(1px); }
   button:hover { border-color: #3b434c; color: var(--ink); }
   button:active { background: #101317; border-color: #3b434c; }
   button:focus-visible { outline: 1px solid #6f7b88; outline-offset: 3px; }
@@ -372,15 +419,25 @@ PAGE = """<!doctype html>
                  padding: 0 28px; }
   .alts { display: flex; gap: 2px; align-items: center; }
   #record { background: #ece8e0; border-color: #cfc9bd; color: #0b0c0d; flex: 1; max-width: 260px;
-            height: 52px; letter-spacing: .24em; font-weight: 500; }
+            height: 52px; letter-spacing: .24em; font-weight: 500;
+            display: grid; place-items: center; }
+  #record .tag { grid-area: 1 / 1; opacity: 0; transform: translateY(3px);
+                 transition: opacity var(--d2) var(--ease), transform var(--d2) var(--ease); }
+  #record .tag.on { opacity: 1; transform: none; }
   #record:hover { background: #f7f4ee; border-color: #e2ddd3; color: #0b0c0d; }
-  #record:active { background: #e2ddd3; border-color: #c9c3b6; color: #0b0c0d; }
+  #record:active { background: #d9d2c5; border-color: #a9a29a; color: #0b0c0d; }
   #record:focus-visible { outline: 1px solid #f2f4f7; outline-offset: 3px; }
   #record.live { background: #f0c9c3; border-color: #b98c85; color: #241010; }
   #record.loading { background: #c9c4ba; border-color: #b6b0a5; color: #4a4740; }
   .strip .ghost { border-color: transparent; padding: 0 12px; color: var(--muted); }
   .strip .ghost:hover { color: var(--ink); border-color: transparent; background: transparent; }
   .strip .ghost:active { background: transparent; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 1ms !important;
+                             animation-duration: 1ms !important;
+                             animation-iteration-count: 1 !important; }
+    #field, .work { display: none !important; }
+  }
   @media (max-width: 520px) {
     main { padding: 88px 20px 156px; }
     .top { padding: 20px 20px; }
@@ -396,12 +453,14 @@ PAGE = """<!doctype html>
   }
 </style>
 </head>
-<body>
+<body data-stage="idle">
+<canvas id="field" aria-hidden="true"></canvas>
 <header class="top"><span class="mark">Kal</span></header>
 <main>
   <h1 id="lede">What are you putting off?</h1>
   <p class="sub" id="sub">Say it. Or send a photo of the list.</p>
   <div id="status" data-state="idle"><span id="statusText"></span><span id="why"></span></div>
+  <div class="work" id="work" aria-hidden="true"></div>
   <div id="lines"></div>
   <div class="card hidden" id="card"></div>
   <div id="photoWrap"></div>
@@ -409,8 +468,9 @@ PAGE = """<!doctype html>
   <div class="err" id="err"></div>
 </main>
 <footer class="strip">
+  <div class="level" id="level" aria-hidden="true"><span></span></div>
   <div class="strip-inner">
-    <button id="record" aria-label="Record your note">Speak</button>
+    <button id="record" aria-label="Record your note"><span class="tag on" data-tag="speak">Speak</span><span class="tag" data-tag="stop">Stop</span><span class="tag" data-tag="reading">Reading</span></button>
     <div class="alts">
       <button id="sample" class="ghost" aria-label="Or try a sample note">Sample</button>
       <button id="photo" class="ghost" aria-label="Or send a photo of a handwritten list">Photo</button>
@@ -431,11 +491,146 @@ const linesEl = document.getElementById('lines');
 const cardEl = document.getElementById('card');
 const callWrap = document.getElementById('callWrap');
 const errEl = document.getElementById('err');
+const levelBar = document.querySelector('#level span');
+const field = document.getElementById('field');
 
 let recorder = null;
 let chunks = [];
 let timer = null;
 let sessionId = null;
+let lastResult = null;
+let mic = null;
+
+function setStage(name) {
+  document.body.dataset.stage = name;
+  if (name === 'reading') fieldAim(3.4);
+  else if (name === 'answered' || name === 'idle') fieldAim(0);
+}
+
+function setLabel(which) {
+  const tags = recordBtn.querySelectorAll('.tag');
+  for (let i = 0; i < tags.length; i++) {
+    tags[i].classList.toggle('on', tags[i].dataset.tag === which);
+  }
+}
+
+// One stagger for the answer: verdict, transcript, ask, points, call block.
+let revealStep = 0;
+function reveal(el) {
+  if (!el) return;
+  el.classList.add('stage');
+  el.style.animationDelay = (revealStep * 70) + 'ms';
+  revealStep += 1;
+}
+
+function stageIn() {
+  revealStep = 0;
+  reveal(statusText);
+  reveal(whyEl);
+  const lines = linesEl.querySelectorAll('.line');
+  for (let i = 0; i < lines.length; i++) reveal(lines[i]);
+  const parts = cardEl.querySelectorAll('.label, .row, .points li');
+  for (let i = 0; i < parts.length; i++) reveal(parts[i]);
+  const call = callWrap.querySelectorAll('.label, input, button');
+  for (let i = 0; i < call.length; i++) reveal(call[i]);
+  const photo = photoWrap.querySelectorAll('.label, .points li');
+  for (let i = 0; i < photo.length; i++) reveal(photo[i]);
+}
+
+// The background field: horizontal hairlines, one ink, far below the text in
+// weight. Still when idle, moved by the microphone while listening, a slow
+// drift while reading, and one settle when the answer lands.
+let fieldAmp = 0;
+let fieldTarget = 0;
+let fieldPhase = 0;
+let fieldRunning = false;
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function sizeField() {
+  if (!field) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  field.width = Math.floor(window.innerWidth * dpr);
+  field.height = Math.floor(window.innerHeight * dpr);
+  const ctx = field.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawField() {
+  if (!field) return;
+  const ctx = field.getContext('2d');
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 1;
+  for (let i = 0, y = 6; y < h + 20; i++, y += 15) {
+    const weight = 0.6 + 0.4 * Math.sin(i * 0.21);
+    const sway = fieldAmp * Math.sin(fieldPhase + i * 0.33) * weight;
+    ctx.strokeStyle = 'rgba(242,244,247,' + (0.034 + 0.016 * weight).toFixed(4) + ')';
+    ctx.beginPath();
+    ctx.moveTo(0, Math.round(y + sway) + 0.5);
+    ctx.lineTo(w, Math.round(y + sway) + 0.5);
+    ctx.stroke();
+  }
+}
+
+function fieldTick() {
+  fieldPhase += 0.02;
+  fieldAmp += (fieldTarget - fieldAmp) * 0.075;
+  drawField();
+  if (Math.abs(fieldTarget - fieldAmp) > 0.04 || fieldTarget > 0.04) {
+    window.requestAnimationFrame(fieldTick);
+  } else {
+    fieldAmp = fieldTarget;
+    drawField();
+    fieldRunning = false;
+  }
+}
+
+function fieldAim(amp) {
+  if (!field) return;
+  if (calm.matches) { fieldTarget = 0; fieldAmp = 0; drawField(); return; }
+  fieldTarget = amp;
+  if (!fieldRunning) {
+    fieldRunning = true;
+    window.requestAnimationFrame(fieldTick);
+  }
+}
+
+function startMeter(stream) {
+  if (calm.matches || !levelBar) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    mic = new AudioCtx();
+    const source = mic.createMediaStreamSource(stream);
+    const analyser = mic.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+    const loop = function () {
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.4);
+      levelBar.style.transform = 'scaleX(' + (0.04 + rms * 0.96).toFixed(3) + ')';
+      fieldAim(2 + rms * 13);
+      if (mic) window.requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (e) {
+    mic = null;
+  }
+}
+
+function stopMeter() {
+  if (mic) {
+    try { mic.close(); } catch (e) { /* already closed */ }
+    mic = null;
+  }
+  if (levelBar) levelBar.style.transform = 'scaleX(0)';
+}
 
 function setStatus(state, text, why) {
   statusEl.dataset.state = state;
@@ -452,7 +647,7 @@ function busy(on) {
   recordBtn.disabled = !!on;
   sampleBtn.disabled = !!on;
   photoBtn.disabled = !!on;
-  recordBtn.textContent = on ? 'Reading' : 'Speak';
+  setLabel(on ? 'reading' : 'speak');
   recordBtn.classList.toggle('loading', !!on);
 }
 
@@ -465,6 +660,7 @@ function clearOutput() {
   errEl.textContent = '';
   setStatus('idle', '', '');
   answered(false);
+  setStage('idle');
 }
 
 function addLine(transcript) {
@@ -525,7 +721,7 @@ function showCallButton() {
   const input = document.createElement('input');
   input.type = 'tel';
   input.id = 'to';
-  input.placeholder = '+91 80412 34567';
+  input.placeholder = 'the company number, with country code';
   const button = document.createElement('button');
   button.textContent = 'Place the call';
   button.addEventListener('click', function () { placeCall(button, input.value); });
@@ -546,6 +742,11 @@ async function placeCall(button, to) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session: sessionId, to: to || '' })
     });
+    if (res.status === 404) {
+      sessionId = null;
+      clearOutput();
+      return;
+    }
     data = await res.json();
   } catch (e) {
     setStatus('failed', 'Could not call', String(e));
@@ -573,6 +774,13 @@ function watchSession() {
   watcher = setInterval(async function () {
     try {
       const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
+      if (res.status === 404) {
+        clearInterval(watcher);
+        watcher = null;
+        sessionId = null;
+        clearOutput();
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       if (data.state === 'completed' || data.state === 'failed') {
@@ -590,6 +798,11 @@ async function pollCall() {
   if (!sessionId) return;
   try {
     const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
+    if (res.status === 404) {
+      sessionId = null;
+      clearOutput();
+      return;
+    }
     const data = await res.json();
     if (data.state === 'completed' || data.state === 'failed') {
       setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call',
@@ -602,8 +815,8 @@ async function pollCall() {
 
 async function send(blob, isSample) {
   clearOutput();
-  answered(true);
-  setStatus('reading', 'Reading', isSample ? 'a sample note, through the same pipeline' : 'hearing it, deciding whether it needs a call');
+  setStage('reading');
+  setStatus('reading', isSample ? 'Loading the sample' : 'Reading', isSample ? 'a sample note, through the same pipeline' : 'hearing it, deciding whether it needs a call');
   busy(true);
   let data;
   try {
@@ -614,19 +827,23 @@ async function send(blob, isSample) {
     });
     data = await res.json();
   } catch (e) {
-    setStatus('failed', 'Nothing came back', String(e));
     busy(false);
+    setStage('idle');
+    setStatus('failed', 'Nothing came back', String(e));
     return;
   }
   busy(false);
   if (data.error) {
+    setStage('idle');
     setStatus('failed', 'Nothing came back', data.error);
     return;
   }
   sessionId = data.session;
+  lastResult = data;
+  answered(true);
+  setStage('answered');
   if (data.transcript) addLine(data.transcript);
   goalCard(data.goal, isSample);
-  watchSession();
   if (data.state === 'ready') {
     setStatus('ready', 'Needs a call', 'Kal knows what to ask for');
     showCallButton();
@@ -635,6 +852,8 @@ async function send(blob, isSample) {
   } else {
     setStatus('not-a-call', 'Not a call', 'this reads as a note or a reminder');
   }
+  watchSession();
+  stageIn();
 }
 
 async function toggleRecording() {
@@ -662,14 +881,17 @@ async function toggleRecording() {
   recorder.addEventListener('stop', function () {
     clearInterval(timer);
     stream.getTracks().forEach(function (track) { track.stop(); });
-    recordBtn.textContent = 'Speak';
+    stopMeter();
     recordBtn.classList.remove('live');
+    setLabel('reading');
     const seconds = Math.floor((Date.now() - started) / 1000);
     // The final chunk is delivered just before stop; wait for it to be in hand
     // before the blob is built, or the end of the note is lost.
     setTimeout(function () {
       const blob = new Blob(chunks, { type: (recorder && recorder.mimeType) || 'audio/webm' });
       if (blob.size < 1000) {
+        setLabel('speak');
+        setStage('idle');
         setStatus('failed', 'Nothing recorded', 'the recording was empty; try again');
         return;
       }
@@ -678,10 +900,11 @@ async function toggleRecording() {
   });
   // A chunk every half second, so a long note never depends on one buffer at the end.
   recorder.start(500);
-  recordBtn.textContent = 'Stop';
   recordBtn.classList.add('live');
+  setLabel('stop');
+  setStage('listening');
+  startMeter(stream);
   const started = Date.now();
-  answered(true);
   setStatus('recording', 'Recording', 'tap stop when you are done');
   timer = setInterval(function () {
     const seconds = Math.floor((Date.now() - started) / 1000);
@@ -693,7 +916,7 @@ recordBtn.addEventListener('click', toggleRecording);
 
 sampleBtn.addEventListener('click', async function () {
   setStatus('reading', 'Loading the sample', '');
-  answered(true);
+  setStage('reading');
   try {
     const res = await fetch('/sample.wav');
     if (!res.ok) throw new Error('no sample file');
@@ -714,8 +937,8 @@ photoFile.addEventListener('change', function () {
 
 async function sendPhoto(file) {
   clearOutput();
-  answered(true);
   busy(true);
+  setStage('reading');
   setStatus('reading', 'Reading the photo', '');
   let data;
   try {
@@ -757,8 +980,19 @@ async function sendPhoto(file) {
   });
   card.appendChild(list);
   photoWrap.appendChild(card);
+  answered(true);
+  setStage('answered');
   setStatus('idle', 'Read from a photo', 'a photo is not a call; speak when you want one made');
+  stageIn();
 }
+
+sizeField();
+drawField();
+window.addEventListener('resize', function () { sizeField(); drawField(); });
+// A fresh load is always idle. The page only ever shows a note it ran itself, in
+// this page's own memory, so a reload never resurrects a note the server has
+// forgotten and never shows a stranger an error.
+clearOutput();
 </script>
 </body>
 </html>
