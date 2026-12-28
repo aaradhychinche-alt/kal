@@ -547,8 +547,8 @@ PAGE = """<!doctype html>
   button:active { background: #101317; border-color: #3b434c; }
   button:focus-visible { outline: 1px solid #6f7b88; outline-offset: 3px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  .strip-inner { display: flex; gap: 10px; align-items: center; width: 100%; max-width: 640px;
-                 padding: 0 28px; }
+  .strip-inner { display: flex; gap: 10px; align-items: center; justify-content: center;
+                 width: 100%; max-width: 640px; padding: 0 28px; }
   .alts { display: flex; gap: 2px; align-items: center; }
   #record { background: #ece8e0; border-color: #cfc9bd; color: #0b0c0d; flex: 1; max-width: 260px;
             height: 52px; letter-spacing: .24em; font-weight: 500;
