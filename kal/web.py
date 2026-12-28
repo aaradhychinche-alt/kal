@@ -574,7 +574,9 @@ const FIELD_VERT = [
   'varying float vLight;',
   'varying float vFade;',
   'void main() {',
-  '  float h = uHeights[int(aCol)];',
+  '  float seed = fract(sin(aCol * 12.9898 + aRow * 78.233) * 43758.5453);',
+  '  float base = 0.07 + 0.19 * seed;',
+  '  float h = base + uHeights[int(aCol)];',
   '  vec3 world = vec3(aPos.x * 0.62 + (aCol - uCentre.x) * uGap,',
   '                    aPos.y * h + h * 0.5,',
   '                    aPos.z * 0.62 + (aRow - uCentre.y) * uGap);',
@@ -769,7 +771,7 @@ function renderField() {
   for (let c = 0; c < FIELD_COLS; c++) {
     const wave = 0.5 + 0.5 * Math.sin(fieldTime * 2.4 - c * 0.55);
     const shape = 0.45 + 0.55 * Math.sin(c * 0.42 + 0.8) * Math.sin(c * 0.42 + 0.8);
-    fieldHeights[c] = 0.035 + fieldLevelNow * (0.25 + 1.5 * wave * shape);
+    fieldHeights[c] = fieldLevelNow * (0.3 + 1.6 * wave * shape);
   }
   gl.uniform1fv(fieldUniforms.heights, fieldHeights);
   gl.uniform1f(fieldUniforms.alpha, fieldAlphaNow);
