@@ -42,7 +42,11 @@ Not working, or not proven:
 
 ![The same result on a phone](docs/page-phone.png)
 
-The page moves rather than swapping: the control answers a press, the question dims while the microphone is open, a hairline crosses the page while the note is being read, and the answer arrives a line at a time. A twenty second recording of a real press and a real result is in [docs/motion.mp4](docs/motion.mp4).
+The page moves rather than swapping: the control answers a press, the question dims while the microphone is open, a hairline crosses the page while the note is being read, and the answer arrives a line at a time.
+
+Behind it sits a field of extruded columns in real perspective, drawn with WebGL: flat and still when nothing is happening, rising with the microphone while the note is spoken, tilting with the pointer, and settling once when the answer lands. It is one ink at a few percent contrast, matte, with no glow and no bloom, and it draws nothing but a still frame when the browser asks for reduced motion or has no WebGL.
+
+A twenty second recording of a real press and a real result is in [docs/motion.mp4](docs/motion.mp4).
 
 ## The Sarvam products in this pipeline
 

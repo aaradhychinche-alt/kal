@@ -436,7 +436,7 @@ PAGE = """<!doctype html>
     *, *::before, *::after { transition-duration: 1ms !important;
                              animation-duration: 1ms !important;
                              animation-iteration-count: 1 !important; }
-    #field, .work { display: none !important; }
+    .work { display: none !important; }
   }
   @media (max-width: 520px) {
     main { padding: 88px 20px 156px; }
@@ -503,8 +503,10 @@ let mic = null;
 
 function setStage(name) {
   document.body.dataset.stage = name;
-  if (name === 'reading') fieldAim(3.4);
-  else if (name === 'answered' || name === 'idle') fieldAim(0);
+  if (name === 'reading') fieldLevel(0.35);
+  else if (name === 'answered' || name === 'idle') fieldLevel(0);
+  fieldAlphaTarget = (name === 'answered') ? 0.26 : 0.4;
+  if (gl) startField();
 }
 
 function setLabel(which) {
@@ -537,64 +539,294 @@ function stageIn() {
   for (let i = 0; i < photo.length; i++) reveal(photo[i]);
 }
 
-// The background field: horizontal hairlines, one ink, far below the text in
-// weight. Still when idle, moved by the microphone while listening, a slow
-// drift while reading, and one settle when the answer lands.
-let fieldAmp = 0;
-let fieldTarget = 0;
-let fieldPhase = 0;
-let fieldRunning = false;
+// The background is the voice: a field of extruded columns in real perspective,
+// drawn with WebGL. Flat and still with no sound, rising with the microphone
+// while the note is spoken, settling once when the answer lands. Monochrome,
+// matte, one ink, and quiet enough to sit under the text.
+const FIELD_COLS = 24;
+const FIELD_ROWS = 13;
+const FIELD_GAP = 0.8;
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+let gl = null;
+let fieldProgram = null;
+let fieldVerts = 0;
+let fieldUniforms = null;
+let fieldRunning = false;
+let fieldLast = 0;
+let fieldTime = 0;
+let fieldLevelNow = 0;
+let fieldLevelTarget = 0;
+let fieldAlphaNow = 0.4;
+let fieldAlphaTarget = 0.4;
+const fieldHeights = new Float32Array(FIELD_COLS);
+const fieldPointer = { x: 0, y: 0, tx: 0, ty: 0 };
+
+const FIELD_VERT = [
+  'attribute vec3 aPos;',
+  'attribute vec3 aNormal;',
+  'attribute float aCol;',
+  'attribute float aRow;',
+  'uniform mat4 uProj;',
+  'uniform mat4 uView;',
+  'uniform float uHeights[' + FIELD_COLS + '];',
+  'uniform float uGap;',
+  'uniform vec2 uCentre;',
+  'varying float vLight;',
+  'varying float vFade;',
+  'void main() {',
+  '  float h = uHeights[int(aCol)];',
+  '  vec3 world = vec3(aPos.x * 0.62 + (aCol - uCentre.x) * uGap,',
+  '                    aPos.y * h + h * 0.5,',
+  '                    aPos.z * 0.62 + (aRow - uCentre.y) * uGap);',
+  '  vec3 lightDir = normalize(vec3(-0.4, 0.82, 0.42));',
+  '  float lambert = max(dot(normalize(aNormal), lightDir), 0.0);',
+  '  vLight = 0.28 + 0.72 * lambert;',
+  '  vec4 eye = uView * vec4(world, 1.0);',
+  '  vFade = (1.0 - smoothstep(7.5, 17.0, length(eye.xyz))) * smoothstep(2.6, 5.0, length(eye.xyz));',
+  '  gl_Position = uProj * eye;',
+  '}'
+].join(String.fromCharCode(10));
+
+const FIELD_FRAG = [
+  'precision mediump float;',
+  'uniform vec3 uInk;',
+  'uniform float uAlpha;',
+  'varying float vLight;',
+  'varying float vFade;',
+  'void main() {',
+  '  gl_FragColor = vec4(uInk * vLight, uAlpha * vFade);',
+  '}'
+].join(String.fromCharCode(10));
+
+function fieldShader(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function mat4Perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0
+  ]);
+}
+
+function mat4LookAt(eye, target, up) {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  let len = Math.hypot(zx, zy, zz) || 1;
+  zx /= len; zy /= len; zz /= len;
+  let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+  len = Math.hypot(xx, xy, xz) || 1;
+  xx /= len; xy /= len; xz /= len;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+    1
+  ]);
+}
+
+function fieldGeometry() {
+  const faces = [
+    { n: [0, 1, 0], v: [[-.5, .5, -.5], [.5, .5, -.5], [.5, .5, .5], [-.5, .5, -.5], [.5, .5, .5], [-.5, .5, .5]] },
+    { n: [0, -1, 0], v: [[-.5, -.5, -.5], [.5, -.5, .5], [.5, -.5, -.5], [-.5, -.5, -.5], [-.5, -.5, .5], [.5, -.5, .5]] },
+    { n: [0, 0, 1], v: [[-.5, -.5, .5], [.5, -.5, .5], [.5, .5, .5], [-.5, -.5, .5], [.5, .5, .5], [-.5, .5, .5]] },
+    { n: [0, 0, -1], v: [[-.5, -.5, -.5], [.5, .5, -.5], [.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5], [.5, .5, -.5]] },
+    { n: [1, 0, 0], v: [[.5, -.5, -.5], [.5, .5, -.5], [.5, .5, .5], [.5, -.5, -.5], [.5, .5, .5], [.5, -.5, .5]] },
+    { n: [-1, 0, 0], v: [[-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5], [-.5, -.5, -.5], [-.5, .5, .5], [-.5, .5, -.5]] }
+  ];
+  const positions = [];
+  const normals = [];
+  const cols = [];
+  const rows = [];
+  for (let c = 0; c < FIELD_COLS; c++) {
+    for (let r = 0; r < FIELD_ROWS; r++) {
+      for (let f = 0; f < faces.length; f++) {
+        const face = faces[f];
+        for (let i = 0; i < face.v.length; i++) {
+          positions.push(face.v[i][0], face.v[i][1], face.v[i][2]);
+          normals.push(face.n[0], face.n[1], face.n[2]);
+          cols.push(c);
+          rows.push(r);
+        }
+      }
+    }
+  }
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    cols: new Float32Array(cols),
+    rows: new Float32Array(rows),
+    count: positions.length / 3
+  };
+}
+
+function initField() {
+  if (!field) return false;
+  try {
+    gl = field.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: false });
+  } catch (e) {
+    gl = null;
+  }
+  if (!gl) {
+    field.style.display = 'none';
+    return false;
+  }
+  const vert = fieldShader(gl.VERTEX_SHADER, FIELD_VERT);
+  const frag = fieldShader(gl.FRAGMENT_SHADER, FIELD_FRAG);
+  if (!vert || !frag) {
+    field.style.display = 'none';
+    gl = null;
+    return false;
+  }
+  fieldProgram = gl.createProgram();
+  gl.attachShader(fieldProgram, vert);
+  gl.attachShader(fieldProgram, frag);
+  gl.linkProgram(fieldProgram);
+  if (!gl.getProgramParameter(fieldProgram, gl.LINK_STATUS)) {
+    field.style.display = 'none';
+    gl = null;
+    return false;
+  }
+  gl.useProgram(fieldProgram);
+
+  const data = fieldGeometry();
+  const bind = function (name, array, size) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, array, gl.STATIC_DRAW);
+    const location = gl.getAttribLocation(fieldProgram, name);
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+  };
+  bind('aPos', data.positions, 3);
+  bind('aNormal', data.normals, 3);
+  bind('aCol', data.cols, 1);
+  bind('aRow', data.rows, 1);
+  fieldVerts = data.count;
+
+  fieldUniforms = {
+    proj: gl.getUniformLocation(fieldProgram, 'uProj'),
+    view: gl.getUniformLocation(fieldProgram, 'uView'),
+    heights: gl.getUniformLocation(fieldProgram, 'uHeights'),
+    gap: gl.getUniformLocation(fieldProgram, 'uGap'),
+    centre: gl.getUniformLocation(fieldProgram, 'uCentre'),
+    ink: gl.getUniformLocation(fieldProgram, 'uInk'),
+    alpha: gl.getUniformLocation(fieldProgram, 'uAlpha')
+  };
+  gl.uniform1f(fieldUniforms.gap, FIELD_GAP);
+  gl.uniform2f(fieldUniforms.centre, (FIELD_COLS - 1) / 2, (FIELD_ROWS - 1) / 2);
+  gl.uniform3f(fieldUniforms.ink, 0.93, 0.94, 0.96);
+  gl.uniform1f(fieldUniforms.alpha, fieldAlphaNow);
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+  field.addEventListener('webglcontextlost', function (event) {
+    event.preventDefault();
+    gl = null;
+    field.style.display = 'none';
+  });
+  sizeField();
+  renderField();
+  return true;
+}
 
 function sizeField() {
-  if (!field) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (!gl) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   field.width = Math.floor(window.innerWidth * dpr);
   field.height = Math.floor(window.innerHeight * dpr);
-  const ctx = field.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function drawField() {
-  if (!field) return;
-  const ctx = field.getContext('2d');
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  ctx.clearRect(0, 0, w, h);
-  ctx.lineWidth = 1;
-  for (let i = 0, y = 6; y < h + 20; i++, y += 15) {
-    const weight = 0.6 + 0.4 * Math.sin(i * 0.21);
-    const sway = fieldAmp * Math.sin(fieldPhase + i * 0.33) * weight;
-    ctx.strokeStyle = 'rgba(242,244,247,' + (0.034 + 0.016 * weight).toFixed(4) + ')';
-    ctx.beginPath();
-    ctx.moveTo(0, Math.round(y + sway) + 0.5);
-    ctx.lineTo(w, Math.round(y + sway) + 0.5);
-    ctx.stroke();
+function renderField() {
+  if (!gl || !fieldProgram) return;
+  gl.viewport(0, 0, field.width, field.height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(fieldProgram);
+
+  const eye = [fieldPointer.x * 2.1, 5.2 + fieldPointer.y * 1.2, 10.2];
+  const view = mat4LookAt(eye, [0, 2.35, 0], [0, 1, 0]);
+  const aspect = field.height ? field.width / field.height : 1;
+  const proj = mat4Perspective(40 * Math.PI / 180, aspect, 0.1, 40);
+  gl.uniformMatrix4fv(fieldUniforms.view, false, view);
+  gl.uniformMatrix4fv(fieldUniforms.proj, false, proj);
+
+  for (let c = 0; c < FIELD_COLS; c++) {
+    const wave = 0.5 + 0.5 * Math.sin(fieldTime * 2.4 - c * 0.55);
+    const shape = 0.45 + 0.55 * Math.sin(c * 0.42 + 0.8) * Math.sin(c * 0.42 + 0.8);
+    fieldHeights[c] = 0.035 + fieldLevelNow * (0.25 + 1.5 * wave * shape);
   }
+  gl.uniform1fv(fieldUniforms.heights, fieldHeights);
+  gl.uniform1f(fieldUniforms.alpha, fieldAlphaNow);
+  gl.drawArrays(gl.TRIANGLES, 0, fieldVerts);
 }
 
-function fieldTick() {
-  fieldPhase += 0.02;
-  fieldAmp += (fieldTarget - fieldAmp) * 0.075;
-  drawField();
-  if (Math.abs(fieldTarget - fieldAmp) > 0.04 || fieldTarget > 0.04) {
+function fieldTick(now) {
+  const dt = Math.min(0.05, (now - fieldLast) / 1000 || 0.016);
+  fieldLast = now;
+  fieldTime += dt;
+  fieldLevelNow += (fieldLevelTarget - fieldLevelNow) * Math.min(1, dt * 6);
+  fieldAlphaNow += (fieldAlphaTarget - fieldAlphaNow) * Math.min(1, dt * 3);
+  fieldPointer.x += (fieldPointer.tx - fieldPointer.x) * Math.min(1, dt * 4);
+  fieldPointer.y += (fieldPointer.ty - fieldPointer.y) * Math.min(1, dt * 4);
+  renderField();
+  const busy = Math.abs(fieldLevelTarget - fieldLevelNow) > 0.002 || fieldLevelTarget > 0.004 ||
+               Math.abs(fieldAlphaTarget - fieldAlphaNow) > 0.002 ||
+               Math.abs(fieldPointer.tx - fieldPointer.x) > 0.001 ||
+               Math.abs(fieldPointer.ty - fieldPointer.y) > 0.001;
+  if (busy) {
     window.requestAnimationFrame(fieldTick);
   } else {
-    fieldAmp = fieldTarget;
-    drawField();
     fieldRunning = false;
+    renderField();
   }
 }
 
-function fieldAim(amp) {
-  if (!field) return;
-  if (calm.matches) { fieldTarget = 0; fieldAmp = 0; drawField(); return; }
-  fieldTarget = amp;
-  if (!fieldRunning) {
-    fieldRunning = true;
-    window.requestAnimationFrame(fieldTick);
-  }
+function startField() {
+  if (!gl || fieldRunning || calm.matches) return;
+  fieldRunning = true;
+  fieldLast = window.performance.now();
+  window.requestAnimationFrame(fieldTick);
 }
+
+function fieldLevel(level) {
+  if (!gl) return;
+  if (calm.matches) {
+    fieldLevelTarget = 0;
+    fieldLevelNow = 0;
+    renderField();
+    return;
+  }
+  fieldLevelTarget = Math.max(0, Math.min(1, level));
+  startField();
+}
+
+window.addEventListener('pointermove', function (event) {
+  if (!gl || calm.matches) return;
+  fieldPointer.tx = (event.clientX / window.innerWidth - 0.5) * 2;
+  fieldPointer.ty = (event.clientY / window.innerHeight - 0.5) * 2;
+  startField();
+}, { passive: true });
+
+window.addEventListener('resize', function () {
+  sizeField();
+  renderField();
+});
 
 function startMeter(stream) {
   if (calm.matches || !levelBar) return;
@@ -615,7 +847,7 @@ function startMeter(stream) {
       }
       const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.4);
       levelBar.style.transform = 'scaleX(' + (0.04 + rms * 0.96).toFixed(3) + ')';
-      fieldAim(2 + rms * 13);
+      fieldLevel(rms);
       if (mic) window.requestAnimationFrame(loop);
     };
     loop();
@@ -986,9 +1218,7 @@ async function sendPhoto(file) {
   stageIn();
 }
 
-sizeField();
-drawField();
-window.addEventListener('resize', function () { sizeField(); drawField(); });
+initField();
 // A fresh load is always idle. The page only ever shows a note it ran itself, in
 // this page's own memory, so a reload never resurrects a note the server has
 // forgotten and never shows a stranger an error.
