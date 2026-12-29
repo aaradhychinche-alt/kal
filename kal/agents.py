@@ -25,6 +25,7 @@ Docs:
 """
 
 import json
+import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -33,6 +34,13 @@ from typing import List
 from . import ivr, languages
 from .config import VoiceSetup, voice_setup
 from .state import CallState, Speaker
+
+# Where Sarvam posts the outcome of a call. The production page is the default,
+# so a call placed from the deployment comes back with its transcript; the
+# environment can point it somewhere else.
+DEFAULT_WEBHOOK_URL = (os.environ.get("KAL_WEBHOOK_URL") or "").strip() or (
+    "https://kal-pi-nine.vercel.app/api/webhook"
+)
 
 APPS_BASE = "https://apps.sarvam.ai/api"
 OUTBOUND_PATH = "/outbounds/v1/orgs/{org_id}/workspaces/{workspace_id}/outbounds"
@@ -170,6 +178,10 @@ def build_call(goal, to_number, setup, language=None, webhook_url=None, metadata
     the agent speaks first.
     """
     overrides = {}
+    # The first thing the agent says is the goal itself, so the call opens with
+    # why Kal rang rather than whatever greeting the agent was saved with.
+    if not opening_line:
+        opening_line = goal.sentence()
     spoken = agent_language(language) if language else ""
     if spoken:
         overrides["initial_language_name"] = spoken
@@ -231,6 +243,7 @@ def place_call(
 ):
     """Dial the number and argue the goal, through Sarvam Voice Agents."""
     settings = setup or voice_setup()
+    webhook_url = webhook_url or DEFAULT_WEBHOOK_URL
     payload = build_call(
         goal,
         to_number,
