@@ -494,6 +494,86 @@ def attempt_status(attempt_id):
     return answer
 
 
+CALLS_CACHE = {"at": 0.0, "payload": None}
+CALLS_CACHE_SECONDS = 5.0
+
+
+def attempts_recent(days=7, limit=50):
+    """Every call attempt Sarvam holds for this agent, newest first."""
+    setup = voice_setup()
+    now = datetime.now(timezone.utc)
+    query = urlencode({
+        "start_datetime": (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end_datetime": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "limit": limit,
+    })
+    url = "https://apps.sarvam.ai/api" + ATTEMPTS_PATH.format(
+        org=setup.org_id, workspace=setup.workspace_id, app=setup.app_id
+    ) + "?" + query
+    request = urllib.request.Request(url)
+    request.add_header("X-API-Key", setup.api_key)
+    with urllib.request.urlopen(request, timeout=8) as response:
+        body = json.loads(response.read().decode("utf-8", "replace"))
+    return list(body.get("items") or [])
+
+
+def reference_of(item):
+    """The reference number the agent extracted, when it extracted one."""
+    variables = (item or {}).get("agent_variables") or {}
+    lowered = {str(key).lower(): value for key, value in variables.items()}
+    for key in ("reference_number", "reference_no", "reference", "ref_no",
+                "complaint_id", "ticket_id", "case_id"):
+        value = lowered.get(key)
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def calls_view():
+    """Active calls and finished calls, both read from Sarvam's own record.
+
+    The record is the point: it survives a refresh, it does not depend on any
+    instance remembering anything, and a call that has resolved is moved out of
+    the active list into the history rather than deleted.
+    """
+    now = time.time()
+    cached = CALLS_CACHE.get("payload")
+    if cached and now - CALLS_CACHE["at"] < CALLS_CACHE_SECONDS:
+        return cached
+    try:
+        items = attempts_recent()
+        error = ""
+    except Exception as exc:
+        items, error = [], str(exc)
+    asks = {}
+    with SESSIONS_LOCK:
+        for session in SESSIONS.values():
+            call = session.get("call") or {}
+            attempt = str(call.get("attempt_id") or "")
+            goal = session.get("goal")
+            if attempt and goal is not None:
+                asks[attempt] = goal.sentence()
+    active, history = [], []
+    for item in items:
+        attempt_id = str((item or {}).get("attempt_id") or "")
+        row = {
+            "id": attempt_id,
+            "at": item.get("attempted_at") or item.get("start_datetime") or "",
+            "started": item.get("start_datetime") or "",
+            "ended": item.get("end_datetime") or "",
+            "duration": item.get("duration_in_seconds"),
+            "status": str(item.get("connectivity_status") or ""),
+            "reference": reference_of(item),
+            "ask": asks.get(attempt_id, ""),
+        }
+        (history if row["ended"] else active).append(row)
+    history.sort(key=lambda row: str(row["ended"]), reverse=True)
+    active.sort(key=lambda row: str(row["at"]), reverse=True)
+    payload = {"active": active, "history": history, "error": error}
+    CALLS_CACHE.update({"at": now, "payload": payload})
+    return payload
+
+
 def dry_run(state, goal):
     """No line to dial from: write the call out instead of failing at it.
 
@@ -632,6 +712,8 @@ PAGE = """<!doctype html>
          transition: max-width var(--d3) var(--ease), padding-top var(--d3) var(--ease); }
   body:not(.answered) main { padding-top: clamp(96px, 24vh, 208px); }
   body.answered main { max-width: 1080px; }
+  .section { margin: 42px 0 0; font-size: 11px; letter-spacing: .24em;
+              text-transform: uppercase; color: #79818b; font-weight: 400; }
   h1 { margin: 0; font-size: var(--t4); font-weight: 400; letter-spacing: -.02em;
        line-height: 1.14; color: #f3f5f8; max-height: 3.2em; overflow: hidden;
        transition: opacity var(--d2) var(--ease), transform var(--d2) var(--ease),
@@ -1849,107 +1931,106 @@ JOBS_PAGE = """<!doctype html>
 <header class="top"><span class="mark">Kal</span><a href="/">Leave a note</a></header>
 <main>
   <h1>Calls</h1>
-  <p class="sub">Every note becomes a job. They run one at a time, in the order they were left.
-     This page shows only the notes left in this browser.</p>
-  <div class="jobs" id="jobs"><div class="empty">Nothing yet.</div></div>
+  <p class="sub">Every call Kal has made, as the phone network recorded it. Active is what is
+     happening now; history is everything that has finished, newest first.</p>
+  <h2 class="section">Active</h2>
+  <div class="jobs" id="active"><div class="empty">No call is running.</div></div>
+  <h2 class="section">History</h2>
+  <div class="jobs" id="history"><div class="empty">Nothing has finished yet.</div></div>
 </main>
 <script>
-const list = document.getElementById('jobs');
+const activeList = document.getElementById('active');
+const historyList = document.getElementById('history');
 let shown = '';
 
-function when(stamp) {
-  if (!stamp) return '';
-  const date = new Date(stamp * 1000);
-  return date.toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' });
+// Sarvam's timestamps come without an offset; they are UTC.
+function parseStamp(text) {
+  if (!text) return 0;
+  const iso = /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : text + 'Z';
+  const at = Date.parse(iso);
+  return isNaN(at) ? 0 : at;
 }
 
-function render(jobs) {
-  const signature = JSON.stringify(jobs);
-  if (signature === shown) return;
-  shown = signature;
-  list.innerHTML = '';
-  if (!jobs.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = 'Nothing yet. Leave a note and it appears here.';
-    list.appendChild(empty);
+function when(text) {
+  const at = parseStamp(text);
+  if (!at) return '';
+  return new Date(at).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' });
+}
+
+function length(seconds) {
+  const total = Math.round(Number(seconds) || 0);
+  if (!total) return '';
+  return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+}
+
+function row(call) {
+  const el = document.createElement('div');
+  el.className = 'job';
+  const body = document.createElement('div');
+  const status = document.createElement('div');
+  status.className = 'status';
+  status.dataset.s = call.status || '';
+  const word = call.ended ? (call.status === 'connected' ? 'connected' : (call.status || 'ended')) : 'in progress';
+  status.textContent = word;
+  const stamp = document.createElement('span');
+  stamp.className = 'when';
+  stamp.textContent = when(call.started || call.at);
+  status.appendChild(stamp);
+  body.appendChild(status);
+  const grid = document.createElement('div');
+  grid.className = 'rows';
+  const pairs = [
+    ['duration', length(call.duration)],
+    ['reference', call.reference || ''],
+    ['the ask', call.ask || '']
+  ];
+  pairs.forEach(function (pair) {
+    if (!pair[1]) return;
+    const line = document.createElement('div');
+    line.className = 'row';
+    const key = document.createElement('span');
+    key.textContent = pair[0];
+    const value = document.createElement('span');
+    value.textContent = pair[1];
+    line.appendChild(key);
+    line.appendChild(value);
+    grid.appendChild(line);
+  });
+  body.appendChild(grid);
+  el.appendChild(body);
+  return el;
+}
+
+function fill(container, calls, empty) {
+  container.innerHTML = '';
+  if (!calls.length) {
+    const note = document.createElement('div');
+    note.className = 'empty';
+    note.textContent = empty;
+    container.appendChild(note);
     return;
   }
-  jobs.slice().reverse().forEach(function (job) {
-    const row = document.createElement('div');
-    row.className = 'job';
-    const num = document.createElement('div');
-    num.className = 'num';
-    num.textContent = '#' + job.id;
-    const body = document.createElement('div');
-    const status = document.createElement('div');
-    status.className = 'status';
-    status.dataset.s = job.status || '';
-    status.textContent = job.status === 'dry-run' ? 'dry run' : (job.status || 'queued');
-    const stamp = document.createElement('span');
-    stamp.className = 'when';
-    stamp.textContent = when(job.created);
-    status.appendChild(stamp);
-    body.appendChild(status);
-    const note = document.createElement('div');
-    note.className = 'note';
-    note.textContent = job.note || '';
-    body.appendChild(note);
-    const grid = document.createElement('div');
-    grid.className = 'rows';
-    [['the ask', job.ask], ['ringing', job.number || 'no number yet'], ['reason', job.reason]]
-      .forEach(function (pair) {
-        if (!pair[1]) return;
-        const line = document.createElement('div');
-        line.className = 'row';
-        const key = document.createElement('span');
-        key.textContent = pair[0];
-        const value = document.createElement('span');
-        value.textContent = pair[1];
-        line.appendChild(key);
-        line.appendChild(value);
-        grid.appendChild(line);
-      });
-    body.appendChild(grid);
-    const steps = (job.script && job.script.steps) || [];
-    if (steps.length) {
-      const head = document.createElement('div');
-      head.className = 'label';
-      head.style.marginTop = '18px';
-      head.textContent = 'what it would say';
-      body.appendChild(head);
-      const script = document.createElement('div');
-      script.className = 'rows script-rows';
-      steps.forEach(function (step) {
-        const line = document.createElement('div');
-        line.className = 'row';
-        const key = document.createElement('span');
-        key.textContent = step.label || '';
-        const value = document.createElement('span');
-        value.textContent = step.text || '';
-        line.appendChild(key);
-        line.appendChild(value);
-        script.appendChild(line);
-      });
-      body.appendChild(script);
-    }
-    row.appendChild(num);
-    row.appendChild(body);
-    list.appendChild(row);
-  });
+  calls.forEach(function (call) { container.appendChild(row(call)); });
+}
+
+function render(data) {
+  const signature = JSON.stringify([data.active, data.history]);
+  if (signature === shown) return;
+  shown = signature;
+  fill(activeList, data.active || [], 'No call is running.');
+  fill(historyList, data.history || [], 'Nothing has finished yet.');
 }
 
 async function load() {
   try {
     const res = await fetch('/api/jobs', { cache: 'no-store' });
     if (!res.ok) return;
-    const data = await res.json();
-    render(data.jobs || []);
+    render(await res.json());
   } catch (e) { /* keep trying */ }
 }
 
 load();
-setInterval(load, 3000);
+setInterval(load, 4000);
 </script>
 </body>
 </html>
@@ -2030,10 +2111,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, JOBS_PAGE, "text/html; charset=utf-8")
             return
         if parsed.path == "/api/jobs":
-            visitor = self._visitor()
-            with VISITORS_LOCK:
-                jobs = [dict(job) for job in (VISITORS.get(visitor) or {}).get("jobs", [])]
-            self._json(200, {"jobs": jobs})
+            self._json(200, calls_view())
             return
         if parsed.path == "/api/call-status":
             attempt_id = (parse_qs(parsed.query).get("attempt") or [""])[0].strip()
