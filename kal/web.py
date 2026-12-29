@@ -539,6 +539,7 @@ PAGE = """<!doctype html>
   .call input:hover { border-bottom-color: #333a42; }
   .call input:focus { outline: none; border-bottom-color: #6f7b88; }
   .call button { margin-top: 18px; }
+  .script .rows { grid-template-columns: minmax(0, 1fr); }
   .script .row { grid-template-columns: 108px 1fr; }
   .script-intro { margin-top: 12px; font-size: var(--t1); color: var(--body); }
   .script-foot { margin-top: 20px; font-size: 13px; color: #6b7280; }
