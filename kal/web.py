@@ -494,6 +494,11 @@ def attempt_status(attempt_id):
     return answer
 
 
+# What each attempt was about, keyed by the id the network gave it. The ask is
+# also carried on the call as a goal variable, so it survives a restart; the raw
+# note is only here, which is honest about what the page can still know.
+ATTEMPT_CONTEXT = {}
+
 CALLS_CACHE = {"at": 0.0, "payload": None}
 CALLS_CACHE_SECONDS = 5.0
 
@@ -553,6 +558,8 @@ def calls_view():
             goal = session.get("goal")
             if attempt and goal is not None:
                 asks[attempt] = goal.sentence()
+        for attempt, context in ATTEMPT_CONTEXT.items():
+            asks.setdefault(attempt, context.get("ask", ""))
     active, history = [], []
     for item in items:
         attempt_id = str((item or {}).get("attempt_id") or "")
@@ -564,7 +571,10 @@ def calls_view():
             "duration": item.get("duration_in_seconds"),
             "status": str(item.get("connectivity_status") or ""),
             "reference": reference_of(item),
-            "ask": asks.get(attempt_id, ""),
+            "ask": asks.get(attempt_id, "") or str(
+                ((item or {}).get("agent_variables") or {}).get("goal_sentence") or ""
+            ),
+            "note": (ATTEMPT_CONTEXT.get(attempt_id) or {}).get("note", ""),
         }
         # A call with no end time that started long ago is not still running: the
         # record simply never got its ending. It belongs in history, not in a
@@ -630,6 +640,13 @@ def start_call(session_id, to_number=""):
         return 200, {"state": "failed", "error": str(error)}
 
     with SESSIONS_LOCK:
+        # The attempt id is the only handle the Calls page has on this call, so
+        # the note and the ask are kept against it while this process lives; the
+        # ask also travels with the call itself as a goal variable.
+        ATTEMPT_CONTEXT[attempt.attempt_id] = {
+            "note": session.get("note", ""),
+            "ask": goal.sentence(),
+        }
         state.update({
             "state": "ringing",
             "attempt_id": attempt.attempt_id,
@@ -723,6 +740,11 @@ PAGE = """<!doctype html>
          transition: max-width var(--d3) var(--ease), padding-top var(--d3) var(--ease); }
   body:not(.answered) main { padding-top: clamp(96px, 24vh, 208px); }
   body.answered main { max-width: 1080px; }
+  .policy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 4px; }
+  .policy .label { margin: 0; }
+  .policy input { width: 64px; }
+  .policy select { width: auto; }
+  .status { white-space: nowrap; }
   .section { margin: 42px 0 0; font-size: 11px; letter-spacing: .24em;
               text-transform: uppercase; color: #79818b; font-weight: 400; }
   h1 { margin: 0; font-size: var(--t4); font-weight: 400; letter-spacing: -.02em;
@@ -1374,6 +1396,9 @@ function startOver() {
   stopCallClock();
   callPhase = 'idle';
   callAttempt = '';
+  callAttempts = 1;
+  callNumber = 0;
+  if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
   hideStage();
   sessionId = null;
   lastResult = null;
@@ -1467,17 +1492,68 @@ function showCallButton() {
   input.type = 'tel';
   input.id = 'to';
   input.placeholder = 'the company number, with country code';
-  const button = document.createElement('button');
-  button.textContent = 'Place the call';
-  button.addEventListener('click', function () { placeCall(button, input.value); });
   wrap.appendChild(label);
   wrap.appendChild(input);
+
+  // A call nobody picks up is worth trying again, so the policy sits next to
+  // the number: how many attempts, and how long to wait between them.
+  const policy = document.createElement('div');
+  policy.className = 'policy';
+  const attemptsLabel = document.createElement('label');
+  attemptsLabel.className = 'label';
+  attemptsLabel.textContent = 'attempts';
+  const attempts = document.createElement('input');
+  attempts.type = 'number';
+  attempts.id = 'attempts';
+  attempts.min = '1';
+  attempts.max = '3';
+  attempts.value = '2';
+  const gapLabel = document.createElement('label');
+  gapLabel.className = 'label';
+  gapLabel.textContent = 'gap';
+  const gap = document.createElement('input');
+  gap.type = 'number';
+  gap.id = 'gap';
+  gap.min = '1';
+  gap.value = '2';
+  const unit = document.createElement('select');
+  unit.id = 'gapUnit';
+  ['minutes', 'hours'].forEach(function (name) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    unit.appendChild(option);
+  });
+  policy.appendChild(attemptsLabel);
+  policy.appendChild(attempts);
+  policy.appendChild(gapLabel);
+  policy.appendChild(gap);
+  policy.appendChild(unit);
+  wrap.appendChild(policy);
+
+  const button = document.createElement('button');
+  button.textContent = 'Place the call';
+  button.addEventListener('click', function () {
+    placeCall(button, input.value, {
+      attempts: Math.min(3, Math.max(1, parseInt(attempts.value, 10) || 1)),
+      gap: Math.max(1, parseInt(gap.value, 10) || 1) * (unit.value === 'hours' ? 3600000 : 60000)
+    });
+  });
   wrap.appendChild(button);
   callWrap.appendChild(wrap);
 }
 
-async function placeCall(button, to) {
+function attemptLine() {
+  if (!callAttempts || callAttempts < 1) return '';
+  return 'attempt ' + callNumber + ' of ' + callAttempts;
+}
+
+async function placeCall(button, to, policy) {
   if (!sessionId) return;
+  callAttempts = (policy && policy.attempts) || 1;
+  retryGap = (policy && policy.gap) || 0;
+  retryNumber = to || '';
+  callNumber = 1;
   button.disabled = true;
   let data;
   try {
@@ -1500,8 +1576,9 @@ async function placeCall(button, to) {
   if (data.state === 'calling' || data.state === 'ringing') {
     callPhase = 'ringing';
     callAttempt = data.attempt_id || '';
-    setStatus('ringing', 'Ringing', 'the phone is ringing');
-    showStage('Ringing', 'the phone is ringing', false);
+    const onAttempt = attemptLine();
+    setStatus('ringing', 'Ringing', 'the phone is ringing' + (onAttempt ? ' · ' + onAttempt : ''));
+    showStage('Ringing', 'the phone is ringing' + (onAttempt ? ' · ' + onAttempt : ''), false);
     // If the call log never says the call was picked up, the page still moves on
     // rather than ringing forever.
     setTimeout(function () { if (callPhase === 'ringing') { enterCall(Date.now()); } }, 12000);
@@ -1601,6 +1678,11 @@ let callClock = null;
 let callPhase = 'idle';
 let callDeadline = null;
 let callAttempt = '';
+let callAttempts = 1;      // the cap this page was told to use
+let callNumber = 0;        // which attempt is on the line now
+let retryGap = 0;          // how long to wait before the next attempt
+let retryTimer = null;
+let retryNumber = '';
 
 // A timestamp from the call log arrives without an offset; it is UTC, so it has
 // to be read as UTC or the timer starts hours off.
@@ -1620,7 +1702,7 @@ function startCallClock(begin) {
     const mm = Math.floor(secs / 60);
     const ss = secs % 60;
     const shown = mm + ':' + (ss < 10 ? '0' + ss : ss);
-    whyEl.textContent = 'live now, ' + shown;
+    whyEl.textContent = 'live now, ' + shown + (attemptLine() ? ' · ' + attemptLine() : '');
     const parts = stageParts();
     if (parts.sub) { parts.sub.textContent = shown; }
   };
@@ -1653,6 +1735,13 @@ function enterCall(begin) {
 }
 
 function finishCall(state, data) {
+  // Nobody picked up: wait the gap and try again, while the page is open and
+  // there are attempts left. Answering stops the policy; the cap stops it too.
+  if (state === 'failed' && callNumber < callAttempts && retryGap > 0) {
+    stopCallClock();
+    waitForRetry(data);
+    return;
+  }
   callPhase = 'done';
   stopCallClock();
   const line = data && data.reference ? 'reference ' + data.reference : ((data && data.outcome) || '');
@@ -1662,10 +1751,58 @@ function finishCall(state, data) {
   setTimeout(hideStage, 2200);
 }
 
-// The call's state comes from Sarvam, asked directly with the attempt id this
+// The call's state is asked of the call log directly, with the attempt id this
 // page is holding. Nothing here depends on a server remembering the call, which
 // is what made the page stick before: a serverless instance keeps no memory
 // between requests, so a poll could land somewhere that had never seen it.
+function waitForRetry(data) {
+  callPhase = 'waiting';
+  const next = callNumber + 1;
+  const until = Date.now() + retryGap;
+  if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+  const tick = function () {
+    const secs = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const mm = Math.floor(secs / 60);
+    const ss = secs % 60;
+    const line = 'next in ' + (secs >= 3600 ? Math.floor(secs / 3600) + 'h ' : '')
+      + mm + ':' + (ss < 10 ? '0' + ss : ss) + ' · attempt ' + next + ' of ' + callAttempts;
+    setStatus('waiting', 'Next attempt', line);
+    showStage('Next attempt', line, false);
+    if (secs <= 0) {
+      clearInterval(retryTimer);
+      retryTimer = null;
+      callNumber = next;
+      dial(retryNumber);
+    }
+  };
+  tick();
+  retryTimer = setInterval(tick, 1000);
+}
+
+async function dial(to) {
+  callPhase = 'ringing';
+  callAttempt = '';
+  const onAttempt = attemptLine();
+  setStatus('ringing', 'Ringing', 'the phone is ringing · ' + onAttempt);
+  showStage('Ringing', 'the phone is ringing · ' + onAttempt, false);
+  let data = null;
+  try {
+    const res = await fetch('/api/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: sessionId, to: to || '' })
+    });
+    if (res.ok) data = await res.json();
+  } catch (e) { /* the lines below decide */ }
+  if (!data || (data.state !== 'calling' && data.state !== 'ringing')) {
+    finishCall('failed', data || {});
+    return;
+  }
+  callAttempt = data.attempt_id || '';
+  setTimeout(function () { if (callPhase === 'ringing') { enterCall(Date.now()); } }, 12000);
+  pollCall();
+}
+
 async function pollCall() {
   if (callPhase === 'done') return;
   let status = null;
@@ -1913,8 +2050,10 @@ JOBS_PAGE = """<!doctype html>
        letter-spacing: -.02em; color: #f3f5f8; }
   .sub { margin: 12px 0 0; color: var(--muted); font-size: 15px; max-width: 48em; }
   .jobs { margin-top: 44px; border-top: 1px solid var(--line); }
-  .job { border-bottom: 1px solid #131619; padding: 20px 0; display: grid;
-         grid-template-columns: 56px 1fr; gap: 18px; animation: rise 260ms var(--ease) both; }
+  .job { border-bottom: 1px solid #131619; padding: 18px 0; animation: rise 260ms var(--ease) both; }
+  .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; }
+  .fact { font-size: 12px; color: #6b7280; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+  .ask { margin-top: 4px; font-size: 13px; color: #79818b; }
   .num { font-size: 11px; letter-spacing: .2em; text-transform: uppercase;
          color: var(--faint); padding-top: 3px; }
   .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
@@ -1977,38 +2116,41 @@ function length(seconds) {
 function row(call) {
   const el = document.createElement('div');
   el.className = 'job';
-  const body = document.createElement('div');
-  const status = document.createElement('div');
+
+  // One line of facts, then a line saying what the call was about. Nothing is
+  // squeezed into a column: it reads left to right, like a sentence.
+  const head = document.createElement('div');
+  head.className = 'head';
+  const status = document.createElement('span');
   status.className = 'status';
   status.dataset.s = call.status || '';
-  const word = call.ended ? (call.status === 'connected' ? 'connected' : (call.status || 'ended')) : 'in progress';
-  status.textContent = word;
-  const stamp = document.createElement('span');
-  stamp.className = 'when';
-  stamp.textContent = when(call.started || call.at);
-  status.appendChild(stamp);
-  body.appendChild(status);
-  const grid = document.createElement('div');
-  grid.className = 'rows';
-  const pairs = [
-    ['duration', length(call.duration)],
-    ['reference', call.reference || ''],
-    ['the ask', call.ask || '']
-  ];
-  pairs.forEach(function (pair) {
-    if (!pair[1]) return;
+  status.textContent = call.ended
+    ? (call.status === 'connected' ? 'connected' : (call.status || 'ended'))
+    : 'in progress';
+  head.appendChild(status);
+  [when(call.started || call.at), length(call.duration), call.reference ? 'ref ' + call.reference : '']
+    .forEach(function (text) {
+      if (!text) return;
+      const bit = document.createElement('span');
+      bit.className = 'fact';
+      bit.textContent = text;
+      head.appendChild(bit);
+    });
+  el.appendChild(head);
+
+  const about = call.note || call.ask || '';
+  if (about) {
     const line = document.createElement('div');
-    line.className = 'row';
-    const key = document.createElement('span');
-    key.textContent = pair[0];
-    const value = document.createElement('span');
-    value.textContent = pair[1];
-    line.appendChild(key);
-    line.appendChild(value);
-    grid.appendChild(line);
-  });
-  body.appendChild(grid);
-  el.appendChild(body);
+    line.className = 'note';
+    line.textContent = about;
+    el.appendChild(line);
+  }
+  if (call.note && call.ask) {
+    const ask = document.createElement('div');
+    ask.className = 'ask';
+    ask.textContent = 'the ask: ' + call.ask;
+    el.appendChild(ask);
+  }
   return el;
 }
 
@@ -2314,6 +2456,7 @@ class Handler(BaseHTTPRequestHandler):
                 "state": answer["state"],
                 "call_state": CallState(goal=answer["goal"]["sentence"]),
                 "call": {"state": answer["state"]},
+                "note": str(answer.get("transcript") or ""),
                 "created": time.time(),
                 "visitor": visitor,
                 "job": "",
