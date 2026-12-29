@@ -67,16 +67,18 @@ class Goal:
         This is the line the reminder is spoken from, so it has to survive
         translation: no labels, no pipes, just a sentence.
         """
-        if self.action and self.subject:
-            line = "Kal will call to %s the %s." % (self.action, self.subject)
-        elif self.subject:
-            line = "Kal will call about the %s." % self.subject
+        # Name the caller first, then say why it rang. This is spoken as the
+        # opening line of the call, so the self introduction cannot be left to
+        # whatever greeting the agent happens to be saved with.
+        if self.subject:
+            line = (
+                "Namaste, main Kal bol raha hoon. %s ke baare mein baat karni hai."
+                % self.subject.strip().rstrip(".")
+            )
         else:
-            line = "Kal could not tell what the call is for yet."
-        if self.reason:
-            line += " The reason given: %s." % self.reason
-        if self.months:
-            line += " The months mentioned: %s." % ", ".join(self.months)
+            line = "Namaste, main Kal bol raha hoon. Ek zaroori baat karni hai."
+        # One breath only: the reason, the months and the points travel in the
+        # agent's variables, so the spoken line stays a single short sentence.
         return line
 
     def describe(self):
