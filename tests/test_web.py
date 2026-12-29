@@ -11,6 +11,26 @@ from kal.goal import parse_goal
 from kal import web
 
 
+CONNECTED_CALL = {
+    "attempt_id": "a-finished",
+    "attempted_at": "2026-12-29T13:52:30",
+    "start_datetime": "2026-12-29T13:52:30",
+    "end_datetime": "2026-12-29T13:53:12",
+    "duration_in_seconds": 42.5,
+    "connectivity_status": "connected",
+    "agent_variables": {},
+}
+
+LIVE_CALL = {
+    "attempt_id": "a-live",
+    "attempted_at": "2026-12-29T14:20:00",
+    "start_datetime": "2026-12-29T14:20:00",
+    "end_datetime": None,
+    "duration_in_seconds": None,
+    "connectivity_status": "connected",
+    "agent_variables": {},
+}
+
 CANCEL = "mera broadband cancel karo, router kharab hai, January ka paisa nahi dunga"
 
 
@@ -411,9 +431,18 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             other.open("http://127.0.0.1:%d/api/state?session=%s" % (self.port, body["session"]), timeout=10)
         self.assertEqual(caught.exception.code, 404)
-        with other.open("http://127.0.0.1:%d/api/jobs" % self.port, timeout=10) as response:
-            jobs = json.loads(response.read().decode("utf-8"))["jobs"]
-        self.assertEqual(jobs, [])
+
+    def test_the_call_list_is_the_networks_record_and_not_a_visitors(self):
+        # The calls page reads what the phone network recorded, so it is the same
+        # for everybody: there is nothing per visitor to keep apart.
+        other = self._second_visitor()
+        with mock.patch.object(web, "attempts_recent", return_value=[CONNECTED_CALL]), \
+                mock.patch.object(web, "CALLS_CACHE", {"at": 0.0, "payload": None}):
+            _, mine = self._get("/api/jobs")
+            with other.open("http://127.0.0.1:%d/api/jobs" % self.port, timeout=10) as response:
+                theirs = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(mine["history"], theirs["history"])
+        self.assertEqual(len(mine["history"]), 1)
 
     def test_a_second_visitor_cannot_ring_the_first_visitors_note(self):
         _, body = self._leave_a_note()
@@ -428,36 +457,38 @@ class ServerTests(unittest.TestCase):
             other.open(request, timeout=10)
         self.assertEqual(caught.exception.code, 404)
 
-    def test_every_note_becomes_a_job_with_its_own_status(self):
-        self._leave_a_note()
-        status, body = self._get("/api/jobs")
+    def test_a_finished_call_is_in_the_history_and_a_live_one_is_active(self):
+        with mock.patch.object(web, "attempts_recent", return_value=[CONNECTED_CALL, LIVE_CALL]), \
+                mock.patch.object(web, "CALLS_CACHE", {"at": 0.0, "payload": None}):
+            status, body = self._get("/api/jobs")
         self.assertEqual(status, 200)
-        self.assertEqual(len(body["jobs"]), 1)
-        job = body["jobs"][0]
-        self.assertEqual(job["note"], CANCEL)
-        self.assertIn("broadband", job["ask"])
-        self.assertIn(job["status"], ("queued", "calling", "failed", "done", "dry-run"))
+        self.assertEqual([call["id"] for call in body["history"]], ["a-finished"])
+        self.assertEqual([call["id"] for call in body["active"]], ["a-live"])
+        finished = body["history"][0]
+        self.assertEqual(finished["status"], "connected")
+        self.assertAlmostEqual(finished["duration"], 42.5)
 
-    def test_the_job_list_survives_a_reload_for_the_same_visitor(self):
-        self._leave_a_note()
-        self._get("/api/jobs")
-        status, body = self._get("/api/jobs")
-        self.assertEqual(status, 200)
-        self.assertEqual(len(body["jobs"]), 1)
+    def test_the_call_list_survives_a_reload(self):
+        with mock.patch.object(web, "attempts_recent", return_value=[CONNECTED_CALL]), \
+                mock.patch.object(web, "CALLS_CACHE", {"at": 0.0, "payload": None}):
+            _, first = self._get("/api/jobs")
+            _, second = self._get("/api/jobs")
+        self.assertEqual(first, second)
+        self.assertEqual(len(first["history"]), 1)
 
     def test_a_job_with_no_line_is_a_dry_run_that_carries_its_script(self):
-        self._leave_a_note()
-        job = None
-        for _ in range(40):
-            _, body = self._get("/api/jobs")
-            job = body["jobs"][0]
-            if job["status"] not in ("queued", "calling"):
-                break
-            time.sleep(0.05)
-        self.assertEqual(job["status"], "dry-run")
-        self.assertIn("no phone line is connected", job["reason"])
-        self.assertNotIn("failed", job["status"])
-        steps = job["script"]["steps"]
+        _, body = self._leave_a_note()
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/api/call" % self.port,
+            data=json.dumps({"session": body["session"], "to": "+918041234567"}).encode(),
+            method="POST",
+        )
+        request.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(request, timeout=10) as response:
+            answer = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(answer["state"], "dry-run")
+        self.assertIn("no phone line is connected", answer["why"])
+        steps = answer["script"]["steps"]
         self.assertGreater(len(steps), 3)
         self.assertEqual(steps[0]["label"], "opens")
 
@@ -472,10 +503,10 @@ class ServerTests(unittest.TestCase):
         with urllib.request.urlopen("http://127.0.0.1:%d/jobs" % self.port, timeout=10) as response:
             page = response.read().decode("utf-8")
         self.assertEqual(response.status, 200)
-        self.assertIn("Every note becomes a job", page)
+        self.assertIn("Every call Kal has made", page)
+        self.assertIn('id="active"', page)
+        self.assertIn('id="history"', page)
         self.assertIn("/api/jobs", page)
-        self.assertIn("what it would say", page)
-        self.assertIn("dry run", page)
 
     def test_the_note_limit_belongs_to_the_visitor_not_the_address(self):
         with mock.patch.object(web, "read_note", return_value=self._answer()):
