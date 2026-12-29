@@ -579,11 +579,11 @@ def calls_view():
         # A call with no end time that started long ago is not still running: the
         # record simply never got its ending. It belongs in history, not in a
         # permanent "in progress".
-        if not row["ended"] and row["started"]:
+        if not row["ended"] and (row["started"] or row["at"]):
             try:
-                began = datetime.strptime(row["started"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+                began = datetime.strptime((row["started"] or row["at"])[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                 if datetime.now(timezone.utc) - began > timedelta(minutes=10):
-                    row["ended"] = row["started"]
+                    row["ended"] = row["started"] or row["at"]
                     row["status"] = row["status"] or "ended"
             except ValueError:
                 pass
