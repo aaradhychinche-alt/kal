@@ -29,7 +29,7 @@ class MessageTests(unittest.TestCase):
     def test_the_goal_travels_as_a_sentence(self):
         messages = build_messages(GOAL.sentence())
         brief = messages[1]["content"]
-        self.assertIn("Kal will call to cancel the broadband", brief)
+        self.assertIn(GOAL.sentence(), brief)
 
     def test_the_language_is_named_in_its_own_script(self):
         messages = build_messages(GOAL.sentence(), language="ta-IN")
