@@ -82,6 +82,18 @@ class AskTests(unittest.TestCase):
         self.assertEqual(len(raises), 2)
         self.assertIn("the January bill is wrong", raises[0])
 
+    def test_a_point_that_already_ends_in_a_full_stop_does_not_get_two(self):
+        goal = parse_goal("cancel my broadband")
+        goal.points = ["The router stops working every day."]
+        raises = [step.text for step in build_script(goal).steps if step.label == "raises"]
+        self.assertEqual(raises[0], "I also want this on the record: The router stops working every day.")
+
+    def test_a_capitalised_subject_reads_as_part_of_the_sentence(self):
+        goal = parse_goal("cancel my broadband")
+        goal.subject = "Broadband cancellation and router issue"
+        opening = build_script(goal).steps[0].text
+        self.assertIn("calling about broadband cancellation and router issue.", opening)
+
     def test_an_ask_kal_cannot_name_still_gets_plain_questions(self):
         goal = parse_goal("something is wrong with the thing")
         script = build_script(goal)

@@ -105,8 +105,15 @@ GENERIC_QUESTIONS = (
 
 def _about(goal):
     """The subject, as a phrase that survives being read aloud."""
-    subject = (goal.subject or "").strip()
-    return subject or "a request that was left as a voice note"
+    subject = (goal.subject or "").strip().rstrip(".")
+    if not subject:
+        return "a request that was left as a voice note"
+    # A model-written subject arrives capitalised ("Broadband cancellation and
+    # router issue"); in the middle of a sentence it reads better in lower case,
+    # unless it is an acronym or a name.
+    if len(subject) > 1 and subject[0].isupper() and subject[1].islower():
+        subject = subject[0].lower() + subject[1:]
+    return subject
 
 
 def _months(goal):
@@ -160,11 +167,11 @@ def build_script(goal, company=""):
         steps.append(Step(
             "gives the reason",
             "The reason I was given is this: %s. I want it noted against the request."
-            % goal.reason.strip(),
+            % goal.reason.strip().rstrip("."),
         ))
 
     for point in (goal.points or []):
-        point = (point or "").strip()
+        point = (point or "").strip().rstrip(".")
         if not point:
             continue
         steps.append(Step("raises", "I also want this on the record: %s." % point))
