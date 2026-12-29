@@ -1181,26 +1181,34 @@ function setStatus(state, text, why) {
   statusEl.classList.toggle('on', !!text);
 }
 
-const stageView = document.getElementById('stageView');
-const stageWord = document.getElementById('stageWord');
-const stageSub = document.getElementById('stageSub');
+// Looked up when it is used, not when this script is parsed: the overlay sits
+// at the end of the body, after this script.
+function stageParts() {
+  return {
+    view: document.getElementById('stageView'),
+    word: document.getElementById('stageWord'),
+    sub: document.getElementById('stageSub')
+  };
+}
 
 // The call is the only thing on this page that is happening now, so while one is
 // running it takes the whole screen and everything else gets out of the way.
 function showStage(word, sub, live) {
-  if (!stageView) return;
-  stageWord.textContent = word || '';
-  stageWord.classList.toggle('live', !!live);
-  stageSub.textContent = sub || '';
-  stageSub.classList.toggle('timer', word === 'In call');
-  stageView.classList.add('on');
-  stageView.setAttribute('aria-hidden', 'false');
+  const parts = stageParts();
+  if (!parts.view) return;
+  parts.word.textContent = word || '';
+  parts.word.classList.toggle('live', !!live);
+  parts.sub.textContent = sub || '';
+  parts.sub.classList.toggle('timer', word === 'In call');
+  parts.view.classList.add('on');
+  parts.view.setAttribute('aria-hidden', 'false');
 }
 
 function hideStage() {
-  if (!stageView) return;
-  stageView.classList.remove('on');
-  stageView.setAttribute('aria-hidden', 'true');
+  const parts = stageParts();
+  if (!parts.view) return;
+  parts.view.classList.remove('on');
+  parts.view.setAttribute('aria-hidden', 'true');
 }
 
 function answered(on) {
@@ -1469,7 +1477,8 @@ function startCallClock(begin) {
     const ss = secs % 60;
     const shown = mm + ':' + (ss < 10 ? '0' + ss : ss);
     whyEl.textContent = 'live now, ' + shown;
-    if (stageSub) { stageSub.textContent = shown; }
+    const parts = stageParts();
+    if (parts.sub) { parts.sub.textContent = shown; }
   };
   tick();
   callClock = setInterval(tick, 1000);
