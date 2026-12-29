@@ -26,6 +26,7 @@ Docs:
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -88,6 +89,8 @@ class CallReport:
     variables: dict = field(default_factory=dict)
     interaction_id: str = ""
     failure_reason: str = ""
+    parsed_reference: str = ""
+    parsed_outcome: str = ""
     raw: dict = field(default_factory=dict)
 
     @property
@@ -102,7 +105,7 @@ class CallReport:
             value = lowered.get(key)
             if value:
                 return str(value).strip()
-        return ""
+        return self.parsed_reference
 
     @property
     def outcome(self):
@@ -112,6 +115,8 @@ class CallReport:
             value = lowered.get(key)
             if value:
                 return str(value).strip()
+        if self.parsed_outcome:
+            return self.parsed_outcome
         if self.connected:
             return "call connected, nothing recorded"
         return "call " + (self.status or "unknown")
@@ -291,19 +296,66 @@ def place_call(
     return CallAttempt(attempt_id=attempt_id, raw=answer if isinstance(answer, dict) else {})
 
 
+REFERENCE_WORD = "reference"
+
+def _turn_text(turn):
+    """The English rendering of one transcript turn, or "" when it has none."""
+    return str((turn or {}).get("en_text") or "").strip()
+
+def reference_from(transcript):
+    """The reference number, read out of the transcript.
+
+    The agent asks for a reference number before it closes, so whatever short
+    token the other side says after that is the reference. This is the fallback
+    for a call whose agent did not hand one back in its variables, which is the
+    normal case for a one-shot agent that was never told to.
+    """
+    asked = False
+    for turn in transcript:
+        text = _turn_text(turn)
+        if not text:
+            continue
+        if REFERENCE_WORD in text.lower():
+            asked = True
+            said = re.search(
+                r"reference(?:\s+number)?\D{0,40}?([A-Za-z]{0,3}[\s\-]?\d{1,8})",
+                text,
+                re.IGNORECASE,
+            )
+            if said:
+                return said.group(1).strip()
+            continue
+        if asked:
+            token = re.search(r"\b([A-Za-z]{0,3}[\s\-]?\d{1,8})\b", text)
+            if token:
+                return token.group(1).strip()
+    return ""
+
+def outcome_from(transcript):
+    """What the call settled, in the agent's own closing words."""
+    for turn in reversed(transcript):
+        if str((turn or {}).get("role") or "") == "agent":
+            text = _turn_text(turn)
+            if text:
+                return text
+    return ""
+
 def read_report(payload):
     """Turn the webhook Sarvam posts after a call into a CallReport."""
     if not isinstance(payload, dict):
         raise CallError("the call webhook payload is not an object: %r" % (payload,))
     duration = payload.get("duration")
+    transcript = list(payload.get("interaction_transcript") or [])
     return CallReport(
         attempt_id=str(payload.get("attempt_id") or ""),
         status=str(payload.get("status") or ""),
         duration=float(duration) if isinstance(duration, (int, float)) else 0.0,
-        transcript=list(payload.get("interaction_transcript") or []),
+        transcript=transcript,
         variables=dict(payload.get("final_agent_variables") or {}),
         interaction_id=str(payload.get("interaction_id") or ""),
         failure_reason=str(payload.get("failure_reason") or ""),
+        parsed_reference=reference_from(transcript),
+        parsed_outcome=outcome_from(transcript),
         raw=payload,
     )
 
