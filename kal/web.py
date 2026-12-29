@@ -512,7 +512,6 @@ PAGE = """<!doctype html>
   .card { margin-top: 32px; border-top: 1px solid #171a1e; padding-top: 18px; }
   .card.hidden { display: none; }
   .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
-  .job .script-rows { grid-template-columns: minmax(0, 1fr); }
   .rows { margin-top: 12px; display: grid; gap: 0 56px; }
   .row { display: grid; grid-template-columns: 84px 1fr; gap: 16px; padding: 9px 0;
          border-top: 1px solid #131619; font-size: 15px; }
@@ -1522,6 +1521,7 @@ JOBS_PAGE = """<!doctype html>
   .status[data-s="failed"] { color: #c8746a; }
   .status[data-s="done"] { color: #aab2bb; }
   .status[data-s="dry-run"] { color: #8b939e; }
+  .job .script-rows { grid-template-columns: minmax(0, 1fr); }
   .when { color: var(--faint); font-size: 12px; margin-left: 10px; letter-spacing: .04em;
           text-transform: none; }
   .note { margin-top: 8px; font-size: 17px; color: var(--body); }
