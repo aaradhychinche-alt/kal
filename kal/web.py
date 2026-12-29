@@ -603,6 +603,20 @@ PAGE = """<!doctype html>
   #status.on { opacity: 1; max-height: 200px; padding-top: 16px; }
   body.answered #status { font-size: 14px; letter-spacing: .16em; }
   #statusText { display: block; transition: font-size var(--d3) var(--ease); }
+  /* While a call is happening the page clears itself and says one thing, large,
+     on the page's own ground. No card, no shadow, no new colour. */
+  #stageView { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column;
+               align-items: center; justify-content: center; gap: 22px; background: #0a0b0c;
+               opacity: 0; pointer-events: none; transition: opacity var(--d3) var(--ease); }
+  #stageView.on { opacity: 1; pointer-events: auto; }
+  #stageWord { font-size: clamp(40px, 12.5vw, 128px); letter-spacing: .16em; text-transform: uppercase;
+               color: #f2f4f7; line-height: 1; text-indent: .16em; text-align: center; }
+  #stageWord.live::after { content: ""; display: inline-block; width: .12em; height: .12em;
+               margin-left: .22em; border-radius: 50%; background: #f2f4f7; vertical-align: middle;
+               animation: live 1400ms var(--ease) infinite; }
+  #stageSub { font-size: clamp(12px, 1.5vw, 15px); letter-spacing: .24em; text-transform: uppercase;
+              color: #79818b; font-variant-numeric: tabular-nums; text-align: center; }
+  #stageSub.timer { color: #cfd5dc; letter-spacing: .2em; font-size: clamp(15px, 2.2vw, 22px); }
   /* A call in progress is the one thing on this page that is happening now, so
      its line carries the page's own ink and the rest of the page dims a little. */
   #status[data-state="ringing"] #statusText,
@@ -729,7 +743,8 @@ PAGE = """<!doctype html>
 <main>
   <h1 id="lede">What are you putting off?</h1>
   <p class="sub" id="sub">Say it. Or send a photo of the list.</p>
-  <div id="status" data-state="idle"><span id="statusText"></span><span id="why"></span></div>
+  <div id="stageView" aria-live="polite" aria-hidden="true"><div id="stageWord"></div><div id="stageSub"></div></div>
+<div id="status" data-state="idle"><span id="statusText"></span><span id="why"></span></div>
   <div class="work" id="work" aria-hidden="true"></div>
   <div id="lines"></div>
   <div class="card hidden" id="card"></div>
@@ -1167,6 +1182,28 @@ function setStatus(state, text, why) {
   statusEl.classList.toggle('on', !!text);
 }
 
+const stageView = document.getElementById('stageView');
+const stageWord = document.getElementById('stageWord');
+const stageSub = document.getElementById('stageSub');
+
+// The call is the only thing on this page that is happening now, so while one is
+// running it takes the whole screen and everything else gets out of the way.
+function showStage(word, sub, live) {
+  if (!stageView) return;
+  stageWord.textContent = word || '';
+  stageWord.classList.toggle('live', !!live);
+  stageSub.textContent = sub || '';
+  stageSub.classList.toggle('timer', word === 'In call');
+  stageView.classList.add('on');
+  stageView.setAttribute('aria-hidden', 'false');
+}
+
+function hideStage() {
+  if (!stageView) return;
+  stageView.classList.remove('on');
+  stageView.setAttribute('aria-hidden', 'true');
+}
+
 function answered(on) {
   document.body.classList.toggle('answered', !!on);
   if (on) showAgain(); else againWrap.innerHTML = '';
@@ -1186,6 +1223,8 @@ function showAgain() {
 function startOver() {
   if (watcher) { clearInterval(watcher); watcher = null; }
   stopCallClock();
+  callPhase = 'idle';
+  hideStage();
   sessionId = null;
   lastResult = null;
   stopMeter();
@@ -1309,7 +1348,13 @@ async function placeCall(button, to) {
     return;
   }
   if (data.state === 'calling' || data.state === 'ringing') {
+    callPhase = 'ringing';
     setStatus('ringing', 'Ringing', 'the phone is ringing');
+    showStage('Ringing', 'the phone is ringing', false);
+    // The line is up the moment the call is accepted. A call still running a
+    // few seconds later has been answered, so the page says so rather than
+    // waiting on a status it may never be told.
+    setTimeout(function () { enterCall(Date.now()); }, 6000);
     pollCall();
     return;
   }
@@ -1403,17 +1448,29 @@ function watchSession() {
 }
 
 let callClock = null;
+let callPhase = 'idle';
+let callDeadline = null;
 
-// The call is answered: count from the moment it was picked up, so the timer
-// is the call's own length and not how long this tab has been watching.
-function startCallClock(answeredAt) {
-  if (callClock) return;
-  const begin = answeredAt ? Date.parse(answeredAt) : Date.now();
+// A timestamp from the call log arrives without an offset; it is UTC, so it has
+// to be read as UTC or the timer starts hours off.
+function parseStamp(text) {
+  if (!text) return 0;
+  const iso = /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : text + 'Z';
+  const at = Date.parse(iso);
+  return isNaN(at) ? 0 : at;
+}
+
+// The call is answered: count from the moment it was picked up, so the timer is
+// the call's own length and not how long this tab has been watching.
+function startCallClock(begin) {
+  stopCallClock();
   const tick = function () {
     const secs = Math.max(0, Math.round((Date.now() - begin) / 1000));
     const mm = Math.floor(secs / 60);
     const ss = secs % 60;
-    whyEl.textContent = 'live now, ' + mm + ':' + (ss < 10 ? '0' + ss : ss);
+    const shown = mm + ':' + (ss < 10 ? '0' + ss : ss);
+    whyEl.textContent = 'live now, ' + shown;
+    if (stageSub) { stageSub.textContent = shown; }
   };
   tick();
   callClock = setInterval(tick, 1000);
@@ -1421,39 +1478,56 @@ function startCallClock(answeredAt) {
 
 function stopCallClock() {
   if (callClock) { clearInterval(callClock); callClock = null; }
+  if (callDeadline) { clearTimeout(callDeadline); callDeadline = null; }
+}
+
+function enterCall(begin) {
+  if (callPhase === 'in-call' || callPhase === 'done') return;
+  callPhase = 'in-call';
+  setStatus('in-call', 'In call', '');
+  showStage('In call', '0:00', true);
+  startCallClock(begin || Date.now());
+  // A state that always resolves beats one that is accurate but sticks: if the
+  // call never reports back, the page stops claiming a live call after four
+  // minutes and says where the answer actually is.
+  callDeadline = setTimeout(function () {
+    if (callPhase !== 'in-call') return;
+    callPhase = 'done';
+    stopCallClock();
+    setStatus('completed', 'Call ended', 'the outcome did not come back; the console has the transcript');
+    showStage('Call ended', 'the outcome did not come back');
+    setTimeout(hideStage, 2200);
+  }, 240000);
+}
+
+function finishCall(state, data) {
+  callPhase = 'done';
+  stopCallClock();
+  const line = data && data.reference ? 'reference ' + data.reference : ((data && data.outcome) || '');
+  setStatus(state, state === 'completed' ? 'Call completed' : 'Could not call', line);
+  showStage(state === 'completed' ? 'Call ended' : 'Call failed', line);
+  // Held for a moment, then the page comes back as it was.
+  setTimeout(hideStage, 2200);
 }
 
 async function pollCall() {
-  if (!sessionId) return;
+  if (!sessionId || callPhase === 'done') return;
   let data = null;
   try {
     const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
-    if (res.status === 404) {
-      sessionId = null;
-      stopCallClock();
-      clearOutput();
-      return;
-    }
+    // A missing session is not a reason to freeze the page: the clock and the
+    // deadline below still carry it to a state that resolves.
     if (res.ok) data = await res.json();
   } catch (e) { /* keep waiting */ }
   if (data) {
     if (data.state === 'in-call') {
-      setStatus('in-call', 'In call', '');
-      startCallClock(data.answered_at);
-      setTimeout(pollCall, 2500);
+      enterCall(parseStamp(data.answered_at) || Date.now());
+    } else if (data.state === 'completed' || data.state === 'failed') {
+      finishCall(data.state, data);
       return;
-    }
-    if (data.state === 'completed' || data.state === 'failed') {
-      stopCallClock();
-      setStatus(data.state, data.state === 'completed' ? 'Call completed' : 'Could not call',
-        data.reference ? 'reference ' + data.reference : (data.outcome || ''));
-      return;
-    }
-    if (data.state === 'ringing' || data.state === 'calling') {
-      setStatus('ringing', 'Ringing', 'the phone is ringing');
     }
   }
-  setTimeout(pollCall, 2500);
+  setTimeout(pollCall, 3000);
 }
 
 async function send(blob, isSample) {
