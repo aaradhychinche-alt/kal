@@ -51,6 +51,7 @@ from .config import ConfigError, missing_voice_settings, sarvam_api_key
 from .decide import DecisionError, decide, sharpen
 from .dialogue import DialogueError, Reading, read_reading
 from .goal import Goal, is_actionable, parse_goal
+from .script import build_script
 from .speech import SpeechError, transcribe
 from .state import CallState
 from .vision import VisionError, read_tasks
@@ -93,6 +94,7 @@ STATE_LABELS = {
     "calling": "Calling",
     "completed": "Call completed",
     "failed": "Could not call",
+    "dry-run": "Dry run, no number configured",
 }
 
 
@@ -219,6 +221,9 @@ def run_job(visitor, job_id):
         set_job(visitor, job_id, status="failed",
                 reason="this note is no longer in memory on the server that took it")
         return
+    if answer.get("state") == "dry-run":
+        set_job(visitor, job_id, status="dry-run", reason=DRY_RUN_WHY, script=answer.get("script"))
+        return
     if answer.get("blocked"):
         set_job(visitor, job_id, status="failed", reason=answer["blocked"])
         return
@@ -337,6 +342,22 @@ def read_photo(path):
     return read_tasks(path)
 
 
+DRY_RUN_WHY = "no phone line is connected to this workspace, so nothing was dialled"
+
+
+def dry_run(state, goal):
+    """No line to dial from: write the call out instead of failing at it.
+
+    The ask is already understood, so the honest answer is the script the agent
+    would speak, in order, built from this note. Nothing is dialled, no call is
+    claimed, and no reference number is invented.
+    """
+    script = build_script(goal)
+    with SESSIONS_LOCK:
+        state.update({"state": "dry-run", "script": script.as_dict()})
+    return 200, {"state": "dry-run", "dry_run": True, "script": script.as_dict(), "why": DRY_RUN_WHY}
+
+
 def start_call(session_id, to_number=""):
     """Place the call for a ready note, or say exactly what is missing."""
     with SESSIONS_LOCK:
@@ -346,22 +367,17 @@ def start_call(session_id, to_number=""):
         goal = session["goal"]
         state = session["call"]
 
+    # The line comes before the number: with no telephony connection there is no
+    # call to place, whatever number is typed, so the button shows the call instead.
+    if missing_voice_settings():
+        return dry_run(state, goal)
+
     if not (to_number or "").strip():
         return 200, {"state": "ready", "blocked": "Tell Kal which number to ring: the company's number, in E.164."}
     try:
         to_number = e164(to_number)
     except CallError as error:
         return 200, {"state": "ready", "blocked": str(error)}
-
-    missing = missing_voice_settings()
-    if missing:
-        return 200, {
-            "state": "ready",
-            "blocked": "The call needs a phone number behind it: " + ", ".join(
-                variable for variable, _ in missing
-            ),
-            "missing": [{"variable": variable, "where": where} for variable, where in missing],
-        }
 
     try:
         attempt = place_call(
@@ -523,6 +539,9 @@ PAGE = """<!doctype html>
   .call input:hover { border-bottom-color: #333a42; }
   .call input:focus { outline: none; border-bottom-color: #6f7b88; }
   .call button { margin-top: 18px; }
+  .script .row { grid-template-columns: 108px 1fr; }
+  .script-intro { margin-top: 12px; font-size: var(--t1); color: var(--body); }
+  .script-foot { margin-top: 20px; font-size: 13px; color: #6b7280; }
   .level { display: flex; align-items: center; justify-content: center; width: 100%;
            max-width: 640px; height: 1px; margin: 0 auto 12px; opacity: 0;
            transition: opacity var(--d2) var(--ease); }
@@ -581,6 +600,7 @@ PAGE = """<!doctype html>
     #record { order: 2; max-width: none; }
     .alts .ghost { height: 36px; }
     .row { grid-template-columns: 74px 1fr; gap: 12px; }
+    .script .row { grid-template-columns: 84px 1fr; }
     .line .said { font-size: 17px; }
   }
 </style>
@@ -1151,7 +1171,6 @@ function showCallButton() {
 async function placeCall(button, to) {
   if (!sessionId) return;
   button.disabled = true;
-  setStatus('calling', 'Calling', 'the call is running; the outcome arrives when it ends');
   let data;
   try {
     const res = await fetch('/api/call', {
@@ -1171,7 +1190,14 @@ async function placeCall(button, to) {
     return;
   }
   if (data.state === 'calling') {
+    setStatus('calling', 'Calling', 'the call is running; the outcome arrives when it ends');
     pollCall();
+    return;
+  }
+  if (data.state === 'dry-run') {
+    showDryRun(data.script);
+    setStatus('dry-run', 'Dry run, no number configured',
+      'no phone line is connected, so nothing was dialled. this is the script the agent would speak.');
     return;
   }
   if (data.blocked) {
@@ -1181,6 +1207,48 @@ async function placeCall(button, to) {
   }
   setStatus('failed', 'Could not call', data.error || 'the call was refused');
   button.disabled = false;
+}
+
+// No line to dial from: show the call instead of an error. The steps are the
+// agent's own lines, in the order it would speak them, and the label says plainly
+// that this is a dry run.
+function showDryRun(script) {
+  callWrap.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'card script';
+  const label = document.createElement('div');
+  label.className = 'label';
+  label.textContent = 'dry run, no phone line connected';
+  card.appendChild(label);
+  const intro = document.createElement('div');
+  intro.className = 'script-intro';
+  intro.textContent = 'Nothing was dialled and no call was made. This is the script the agent would speak, in order.';
+  card.appendChild(intro);
+  const rows = document.createElement('div');
+  rows.className = 'rows';
+  const steps = (script && script.steps) || [];
+  steps.forEach(function (step) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const key = document.createElement('span');
+    key.textContent = step.label || '';
+    const value = document.createElement('span');
+    value.textContent = step.text || '';
+    row.appendChild(key);
+    row.appendChild(value);
+    rows.appendChild(row);
+  });
+  card.appendChild(rows);
+  const foot = document.createElement('div');
+  foot.className = 'script-foot';
+  foot.textContent = 'A real call needs a phone line connected to the Voice Agents workspace; until one is, this button shows the call rather than pretending to make it.';
+  card.appendChild(foot);
+  callWrap.appendChild(card);
+  const parts = callWrap.querySelectorAll('.label, .script-intro, .row, .script-foot');
+  for (let i = 0; i < parts.length; i++) {
+    parts[i].classList.add('stage');
+    parts[i].style.animationDelay = (i * 40) + 'ms';
+  }
 }
 
 let watcher = null;
@@ -1443,9 +1511,11 @@ JOBS_PAGE = """<!doctype html>
          grid-template-columns: 56px 1fr; gap: 18px; animation: rise 260ms var(--ease) both; }
   .num { font-size: 11px; letter-spacing: .2em; text-transform: uppercase;
          color: var(--faint); padding-top: 3px; }
+  .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
   .status { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #8b939e; }
   .status[data-s="failed"] { color: #c8746a; }
   .status[data-s="done"] { color: #aab2bb; }
+  .status[data-s="dry-run"] { color: #8b939e; }
   .when { color: var(--faint); font-size: 12px; margin-left: 10px; letter-spacing: .04em;
           text-transform: none; }
   .note { margin-top: 8px; font-size: 17px; color: var(--body); }
@@ -1501,7 +1571,7 @@ function render(jobs) {
     const status = document.createElement('div');
     status.className = 'status';
     status.dataset.s = job.status || '';
-    status.textContent = job.status || 'queued';
+    status.textContent = job.status === 'dry-run' ? 'dry run' : (job.status || 'queued');
     const stamp = document.createElement('span');
     stamp.className = 'when';
     stamp.textContent = when(job.created);
@@ -1527,6 +1597,28 @@ function render(jobs) {
         grid.appendChild(line);
       });
     body.appendChild(grid);
+    const steps = (job.script && job.script.steps) || [];
+    if (steps.length) {
+      const head = document.createElement('div');
+      head.className = 'label';
+      head.style.marginTop = '18px';
+      head.textContent = 'what it would say';
+      body.appendChild(head);
+      const script = document.createElement('div');
+      script.className = 'rows';
+      steps.forEach(function (step) {
+        const line = document.createElement('div');
+        line.className = 'row';
+        const key = document.createElement('span');
+        key.textContent = step.label || '';
+        const value = document.createElement('span');
+        value.textContent = step.text || '';
+        line.appendChild(key);
+        line.appendChild(value);
+        script.appendChild(line);
+      });
+      body.appendChild(script);
+    }
     row.appendChild(num);
     row.appendChild(body);
     list.appendChild(row);
@@ -1657,7 +1749,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             status, answer = start_call(session_id, to_number)
             if job_id:
-                if answer.get("blocked"):
+                if answer.get("state") == "dry-run":
+                    set_job(visitor, job_id, number=to_number, status="dry-run",
+                            reason=DRY_RUN_WHY, script=answer.get("script"))
+                elif answer.get("blocked"):
                     set_job(visitor, job_id, number=to_number, status="failed", reason=answer["blocked"])
                 elif answer.get("state") == "failed":
                     set_job(visitor, job_id, number=to_number, status="failed",

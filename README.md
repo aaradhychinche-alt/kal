@@ -28,10 +28,11 @@ Working, and run against the real APIs:
 - The reminder: spoken with Bulbul in whichever of the eleven languages was asked for.
 - The IVR decision layer: real Prism calls on transcribed menus, including the case where the right move is to press nothing.
 - The voice agent itself: built and committed in the Sarvam Voice Agents workspace as `Kal Caller`, version 3, with its instruction, greeting, voice and guardrails in place.
+- The call button, with no line behind it: pressing Place the call shows the call instead of an error. The script the agent would speak is built from that note's own ask (a broadband cancellation and a stuck insurance claim get different questions), in order from the opening line to the close for a reference number, labelled on the page as a dry run, and repeated on the job on Calls. Nothing is dialled and no result is invented.
 
 Not working, or not proven:
 
-- **The call cannot be placed.** There is no telephony connection and no phone number on the account, so the dial in `kal/agents.py` is wired to the documented endpoint and has never run. Everything up to the dial is live; the dial is the one step that needs a line.
+- **The call cannot be placed.** There is no telephony connection and no phone number on the account, so the dial in `kal/agents.py` is wired to the documented endpoint and has never run. Everything up to the dial is live; the dial is the one step that needs a line. The button says so and shows the script it would speak (see above); a real call needs a phone line first.
 - **No live IVR has been heard.** The IVR logic is tested against menus transcribed from a published listing of a real helpline, not against a recording.
 - **No real person has spoken into the microphone.** The recording path was run in Chrome with a synthetic audio device fed a recording of the note. The upload, the transcription and the rest of the pipeline were real.
 - **The call report path was replayed, not received.** A Sarvam webhook payload was posted at the page to exercise the "call completed" state.
@@ -59,7 +60,7 @@ A twenty second recording of a real press and a real result is in [docs/motion.m
 | Transliterate | moves a typed Roman note into its own script before anything reads it | live, Roman Hindi and Roman Tamil |
 | Document AI (Sarvam Vision) | reads a photo or PDF of a handwritten list into one chore per line | live, three chores from one photo |
 | Prism | decides whether the note needs a call, and which key reaches a human on an IVR menu | live, six notes, both verdicts |
-| Voice Agents | makes the call: the IVR, the human, the reference number | wired and committed, not dialled: no phone number |
+| Voice Agents | makes the call: the IVR, the human, the reference number | wired and committed, not dialled: no phone number. The button shows the script it would speak, as a dry run |
 | Voice cloning | an optional reminder voice made from a short clip | live, created, spoken with, deleted |
 
 ## How to run it

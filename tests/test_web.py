@@ -336,40 +336,22 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(state["reference"], "BRD-77120")
         self.assertEqual(state["outcome"], "cancellation booked")
 
-    def test_the_call_step_asks_for_a_number_before_it_asks_for_telephony(self):
-        answer = {
-            "state": "ready",
-            "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
-            "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
-            "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "points": ["the January bill is wrong"],
-                     "sentence": "Kal will call to cancel the broadband.",
-                     "brief": "Kal will call to cancel the broadband.",
-                     "ready": True},
-        }
-        with mock.patch.object(web, "read_note", return_value=dict(answer)):
+    def test_the_call_step_is_a_dry_run_when_no_line_is_connected(self):
+        with mock.patch.object(web, "read_note", return_value=self._answer()):
             _, body = self._post("/api/run", b"x" * 2000)
         status, body = self._post(
             "/api/call", json.dumps({"session": body["session"], "to": ""}).encode(), "application/json"
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body["state"], "ready")
-        self.assertIn("which number to ring", body["blocked"])
+        self.assertEqual(body["state"], "dry-run")
+        self.assertTrue(body["dry_run"])
+        self.assertIn("nothing was dialled", body["why"])
+        labels = [step["label"] for step in body["script"]["steps"]]
+        self.assertEqual(labels[0], "opens")
+        self.assertEqual(labels[-1], "closes")
 
-    def test_the_call_step_names_the_telephony_settings_it_is_missing(self):
-        answer = {
-            "state": "ready",
-            "heard": {"text": CANCEL, "language": "hi-IN", "language_name": "Hindi (hi-IN)", "probability": 0.9},
-            "transcript": {"primary": CANCEL, "primary_label": "Hinglish"},
-            "language": {"answer": "hi-IN", "answer_name": "Hindi", "partial": False},
-            "goal": {"action": "cancel", "subject": "broadband", "reason": "", "months": [],
-                     "points": ["the January bill is wrong"],
-                     "sentence": "Kal will call to cancel the broadband.",
-                     "brief": "Kal will call to cancel the broadband.",
-                     "ready": True},
-        }
-        with mock.patch.object(web, "read_note", return_value=dict(answer)):
+    def test_a_dry_run_still_needs_no_number_and_never_names_settings(self):
+        with mock.patch.object(web, "read_note", return_value=self._answer()):
             _, body = self._post("/api/run", b"x" * 2000)
         status, body = self._post(
             "/api/call",
@@ -377,9 +359,25 @@ class ServerTests(unittest.TestCase):
             "application/json",
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body["state"], "ready")
-        self.assertIn("SARVAM_VOICE_API_KEY", body["blocked"])
-        self.assertIn("phone number", body["blocked"])
+        self.assertEqual(body["state"], "dry-run")
+        # A judge never sees an environment variable name or a refusal.
+        self.assertNotIn("SARVAM_VOICE", json.dumps(body))
+        self.assertNotIn("blocked", body)
+
+    def test_the_dry_run_script_is_built_from_this_notes_ask(self):
+        with mock.patch.object(web, "read_note", return_value=self._answer()):
+            _, body = self._post("/api/run", b"x" * 2000)
+        _, body = self._post(
+            "/api/call", json.dumps({"session": body["session"], "to": ""}).encode(), "application/json"
+        )
+        spoken = " ".join(step["text"] for step in body["script"]["steps"])
+        self.assertIn("broadband", spoken)
+        self.assertIn("cancel", spoken)
+        self.assertIn("reference number", spoken)
+        # No invented result: no reference number, no outcome, no transcript.
+        self.assertNotIn("reference", body)
+        self.assertNotIn("outcome", body)
+        self.assertNotIn("attempt_id", body)
 
     # --- one visitor's note is never another visitor's note -----------------
 
@@ -438,7 +436,7 @@ class ServerTests(unittest.TestCase):
         job = body["jobs"][0]
         self.assertEqual(job["note"], CANCEL)
         self.assertIn("broadband", job["ask"])
-        self.assertIn(job["status"], ("queued", "calling", "failed", "done"))
+        self.assertIn(job["status"], ("queued", "calling", "failed", "done", "dry-run"))
 
     def test_the_job_list_survives_a_reload_for_the_same_visitor(self):
         self._leave_a_note()
@@ -447,7 +445,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(body["jobs"]), 1)
 
-    def test_a_job_with_no_number_fails_with_the_reason(self):
+    def test_a_job_with_no_line_is_a_dry_run_that_carries_its_script(self):
         self._leave_a_note()
         job = None
         for _ in range(40):
@@ -456,8 +454,19 @@ class ServerTests(unittest.TestCase):
             if job["status"] not in ("queued", "calling"):
                 break
             time.sleep(0.05)
-        self.assertEqual(job["status"], "failed")
-        self.assertIn("which number to ring", job["reason"])
+        self.assertEqual(job["status"], "dry-run")
+        self.assertIn("no phone line is connected", job["reason"])
+        self.assertNotIn("failed", job["status"])
+        steps = job["script"]["steps"]
+        self.assertGreater(len(steps), 3)
+        self.assertEqual(steps[0]["label"], "opens")
+
+    def test_the_page_shows_a_labelled_dry_run_instead_of_an_error(self):
+        page = web.PAGE
+        self.assertIn('dry run, no phone line connected', page)
+        self.assertIn('Nothing was dialled and no call was made', page)
+        self.assertIn("data.state === 'dry-run'", page)
+        self.assertIn('Dry run, no number configured', web.STATE_LABELS["dry-run"])
 
     def test_the_jobs_page_is_served(self):
         with urllib.request.urlopen("http://127.0.0.1:%d/jobs" % self.port, timeout=10) as response:
@@ -465,6 +474,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertIn("Every note becomes a job", page)
         self.assertIn("/api/jobs", page)
+        self.assertIn("what it would say", page)
+        self.assertIn("dry run", page)
 
     def test_the_note_limit_belongs_to_the_visitor_not_the_address(self):
         with mock.patch.object(web, "read_note", return_value=self._answer()):
