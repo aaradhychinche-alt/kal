@@ -1250,6 +1250,10 @@ function showDryRun(script) {
     parts[i].classList.add('stage');
     parts[i].style.animationDelay = (i * 40) + 'ms';
   }
+  // The button sits above the answer, so bring the script into view: a press that
+  // changes the status line off-screen reads as nothing happening.
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  card.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
 }
 
 let watcher = null;
