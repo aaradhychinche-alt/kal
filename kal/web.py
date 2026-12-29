@@ -743,7 +743,6 @@ PAGE = """<!doctype html>
 <main>
   <h1 id="lede">What are you putting off?</h1>
   <p class="sub" id="sub">Say it. Or send a photo of the list.</p>
-  <div id="stageView" aria-live="polite" aria-hidden="true"><div id="stageWord"></div><div id="stageSub"></div></div>
 <div id="status" data-state="idle"><span id="statusText"></span><span id="why"></span></div>
   <div class="work" id="work" aria-hidden="true"></div>
   <div id="lines"></div>
@@ -1709,6 +1708,7 @@ initField();
 // forgotten and never shows a stranger an error.
 clearOutput();
 </script>
+<div id="stageView" aria-live="polite" aria-hidden="true"><div id="stageWord"></div><div id="stageSub"></div></div>
 </body>
 </html>
 """
