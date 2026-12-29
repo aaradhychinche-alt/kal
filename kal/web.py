@@ -512,7 +512,7 @@ PAGE = """<!doctype html>
   .card { margin-top: 32px; border-top: 1px solid #171a1e; padding-top: 18px; }
   .card.hidden { display: none; }
   .label { font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: #565e68; }
-  .script-rows { grid-template-columns: minmax(0, 1fr); }
+  .job .script-rows { grid-template-columns: minmax(0, 1fr); }
   .rows { margin-top: 12px; display: grid; gap: 0 56px; }
   .row { display: grid; grid-template-columns: 84px 1fr; gap: 16px; padding: 9px 0;
          border-top: 1px solid #131619; font-size: 15px; }
