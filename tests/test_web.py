@@ -477,15 +477,10 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(first["history"]), 1)
 
     def test_a_job_with_no_line_is_a_dry_run_that_carries_its_script(self):
-        _, body = self._leave_a_note()
-        request = urllib.request.Request(
-            "http://127.0.0.1:%d/api/call" % self.port,
-            data=json.dumps({"session": body["session"], "to": "+918041234567"}).encode(),
-            method="POST",
-        )
-        request.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(request, timeout=10) as response:
-            answer = json.loads(response.read().decode("utf-8"))
+        with mock.patch.object(web, "missing_voice_settings", return_value=["SARVAM_VOICE_ORG_ID"]):
+            state = {"state": "ready"}
+            status, answer = web.dry_run(state, web.parse_goal(CANCEL))
+        self.assertEqual(status, 200)
         self.assertEqual(answer["state"], "dry-run")
         self.assertIn("no phone line is connected", answer["why"])
         steps = answer["script"]["steps"]
