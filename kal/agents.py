@@ -169,6 +169,18 @@ def outbound_url(setup):
     )
 
 
+def opening_for(goal):
+    """The first thing Kal says: who is calling, then why.
+
+    The saved greeting cannot be trusted to introduce Kal, so every call opens
+    with this line instead: the name first, then the ask the note carried.
+    """
+    subject = (getattr(goal, "subject", "") or "").strip().rstrip(".")
+    if subject:
+        return "Namaste, main Kal bol raha hoon. " + subject + " ke baare mein baat karni hai."
+    return "Namaste, main Kal bol raha hoon. " + goal.sentence().strip()
+
+
 def build_call(goal, to_number, setup, language=None, webhook_url=None, metadata=None, opening_line=None):
     """The Instant Outbound request for one goal.
 
@@ -181,7 +193,7 @@ def build_call(goal, to_number, setup, language=None, webhook_url=None, metadata
     # The first thing the agent says is the goal itself, so the call opens with
     # why Kal rang rather than whatever greeting the agent was saved with.
     if not opening_line:
-        opening_line = goal.sentence()
+        opening_line = opening_for(goal)
     spoken = agent_language(language) if language else ""
     if spoken:
         overrides["initial_language_name"] = spoken
