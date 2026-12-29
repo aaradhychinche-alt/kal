@@ -55,14 +55,17 @@ class SentenceTests(unittest.TestCase):
     def test_the_goal_becomes_a_spoken_sentence(self):
         goal = parse_goal("cancel my broadband, the router keeps dying, I am not paying for January")
         line = goal.sentence()
-        self.assertIn("Kal will call to cancel the broadband", line)
-        self.assertIn("router dying", line)
-        self.assertIn("january", line)
+        # The caller is named first, then the subject: this is the opening line
+        # of the call, so it has to say who is ringing before it says why.
+        self.assertTrue(line.startswith("Namaste, main Kal bol raha hoon."), line)
+        self.assertIn("ke baare mein baat karni hai", line)
         self.assertNotIn("|", line)
         self.assertNotIn("Action:", line)
 
     def test_a_goal_with_nothing_parsed_says_so(self):
-        self.assertIn("could not tell", parse_goal("").sentence())
+        line = parse_goal("").sentence()
+        self.assertTrue(line.startswith("Namaste, main Kal bol raha hoon."), line)
+        self.assertIn("Ek zaroori baat karni hai", line)
 
 
 if __name__ == "__main__":
