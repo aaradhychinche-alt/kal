@@ -445,6 +445,55 @@ def refresh_call(call):
     return call
 
 
+ATTEMPT_CACHE = {}
+ATTEMPT_CACHE_LOCK = threading.Lock()
+ATTEMPT_CACHE_SECONDS = 3.0
+
+
+def attempt_status(attempt_id):
+    """Sarvam's own view of one call attempt.
+
+    Nothing here is remembered per session, so it answers the same whichever
+    function instance the page happens to reach: the page holds the attempt id
+    and this asks Sarvam about it directly. The answer is kept for a couple of
+    seconds so several polls in a row do not become several upstream calls.
+    """
+    now = time.time()
+    with ATTEMPT_CACHE_LOCK:
+        hit = ATTEMPT_CACHE.get(attempt_id)
+        if hit and now - hit[0] < ATTEMPT_CACHE_SECONDS:
+            return hit[1]
+    try:
+        setup = voice_setup()
+    except ConfigError:
+        return {"state": "unknown", "why": "the call settings are not set"}
+    try:
+        attempt = attempt_state(setup, attempt_id)
+    except Exception:
+        return {"state": "unknown", "why": "the call log could not be reached"}
+    if not attempt:
+        answer = {"state": "unknown", "why": "not in the call log yet"}
+    else:
+        status = str(attempt.get("connectivity_status") or "")
+        started = attempt.get("start_datetime") or ""
+        ended = attempt.get("end_datetime") or ""
+        if ended:
+            answer = {
+                "state": "ended",
+                "status": status,
+                "answered_at": started,
+                "duration": attempt.get("duration_in_seconds"),
+                "ended_at": ended,
+            }
+        elif status == "connected":
+            answer = {"state": "in-call", "answered_at": started}
+        else:
+            answer = {"state": "ringing", "answered_at": started}
+    with ATTEMPT_CACHE_LOCK:
+        ATTEMPT_CACHE[attempt_id] = (now, answer)
+    return answer
+
+
 def dry_run(state, goal):
     """No line to dial from: write the call out instead of failing at it.
 
@@ -1231,6 +1280,7 @@ function startOver() {
   if (watcher) { clearInterval(watcher); watcher = null; }
   stopCallClock();
   callPhase = 'idle';
+  callAttempt = '';
   hideStage();
   sessionId = null;
   lastResult = null;
@@ -1356,12 +1406,12 @@ async function placeCall(button, to) {
   }
   if (data.state === 'calling' || data.state === 'ringing') {
     callPhase = 'ringing';
+    callAttempt = data.attempt_id || '';
     setStatus('ringing', 'Ringing', 'the phone is ringing');
     showStage('Ringing', 'the phone is ringing', false);
-    // The line is up the moment the call is accepted. A call still running a
-    // few seconds later has been answered, so the page says so rather than
-    // waiting on a status it may never be told.
-    setTimeout(function () { enterCall(Date.now()); }, 6000);
+    // If the call log never says the call was picked up, the page still moves on
+    // rather than ringing forever.
+    setTimeout(function () { if (callPhase === 'ringing') { enterCall(Date.now()); } }, 12000);
     pollCall();
     return;
   }
@@ -1457,6 +1507,7 @@ function watchSession() {
 let callClock = null;
 let callPhase = 'idle';
 let callDeadline = null;
+let callAttempt = '';
 
 // A timestamp from the call log arrives without an offset; it is UTC, so it has
 // to be read as UTC or the timer starts hours off.
@@ -1518,22 +1569,42 @@ function finishCall(state, data) {
   setTimeout(hideStage, 2200);
 }
 
+// The call's state comes from Sarvam, asked directly with the attempt id this
+// page is holding. Nothing here depends on a server remembering the call, which
+// is what made the page stick before: a serverless instance keeps no memory
+// between requests, so a poll could land somewhere that had never seen it.
 async function pollCall() {
-  if (!sessionId || callPhase === 'done') return;
-  let data = null;
-  try {
-    const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
-    // A missing session is not a reason to freeze the page: the clock and the
-    // deadline below still carry it to a state that resolves.
-    if (res.ok) data = await res.json();
-  } catch (e) { /* keep waiting */ }
-  if (data) {
-    if (data.state === 'in-call') {
-      enterCall(parseStamp(data.answered_at) || Date.now());
-    } else if (data.state === 'completed' || data.state === 'failed') {
-      finishCall(data.state, data);
+  if (callPhase === 'done') return;
+  let status = null;
+  if (callAttempt) {
+    try {
+      const res = await fetch('/api/call-status?attempt=' + encodeURIComponent(callAttempt));
+      if (res.ok) status = await res.json();
+    } catch (e) { /* ask again in a moment */ }
+  }
+  if (status) {
+    if (status.state === 'ended') {
+      const state = status.status === 'connected' ? 'completed' : 'failed';
+      finishCall(state, { outcome: status.status === 'connected' ? '' : 'the call did not connect' });
       return;
     }
+    if (status.state === 'in-call') {
+      enterCall(parseStamp(status.answered_at) || Date.now());
+    }
+  }
+  // A session that has ended on the server is a bonus: it can carry the
+  // reference number the call came back with.
+  if (sessionId && callPhase !== 'done') {
+    try {
+      const res = await fetch('/api/state?session=' + encodeURIComponent(sessionId));
+      if (res.ok) {
+        const data = await res.json();
+        if (data.state === 'completed' || data.state === 'failed') {
+          finishCall(data.state, data);
+          return;
+        }
+      }
+    } catch (e) { /* the status above is the source of truth */ }
   }
   setTimeout(pollCall, 3000);
 }
@@ -1963,6 +2034,13 @@ class Handler(BaseHTTPRequestHandler):
             with VISITORS_LOCK:
                 jobs = [dict(job) for job in (VISITORS.get(visitor) or {}).get("jobs", [])]
             self._json(200, {"jobs": jobs})
+            return
+        if parsed.path == "/api/call-status":
+            attempt_id = (parse_qs(parsed.query).get("attempt") or [""])[0].strip()
+            if not attempt_id:
+                self._json(400, {"error": "no attempt id"})
+                return
+            self._json(200, attempt_status(attempt_id))
             return
         if parsed.path == "/api/state":
             session_id = (parse_qs(parsed.query).get("session") or [""])[0]
